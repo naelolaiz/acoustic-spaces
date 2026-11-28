@@ -718,48 +718,21 @@ def _join(model, p0, p1, e, along, normal, wedge, face0, face1) -> Edges:
     )
 
 
-def end_fades(model: TraceModel, edges: Edges) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(E, 2) whether the paths over each edge fade at its start and at its end (1.0) or
-    stop there (0.0, :func:`along_edge`), (E, 2) the one other edge that meets it there
-    at a corner of thin screens where both fade (:func:`corners`), or -1, and (E, 2)
-    whether a face across the edge closes the end, where the edge goes on as its image.
-
-    A path over an edge comes from the stretch of it round the point it touches, about a
-    Fresnel zone long; near an end only part of that stretch is there. An end the edge
-    goes on from, in a collinear edge or as its own image in a face across it (the
-    ground under a barrier's end or a building's corner, the wall a balcony front ends
-    at), cuts nothing off: 0, the paths stop there as on an endless edge. At any other
-    end (a free end, a corner where other edges meet it at any angle, a solid block's
-    corner, a bend of a screen's top) they fade: 1, each term of the edge the edge's own
-    part of it, as the
-    Biot-Tolstoy-Medwin integral over the finite edge has it near the path's point
-    (:func:`_cumulative`). On its shadow or reflection boundary a term then comes from
-    that point alone, so the edge carries all of the boundary's step while the point
-    lies on it, whatever the edges it meets do, and none past its end; away from the
-    boundary it fades through its end over the Fresnel zone, as do the terms of the
-    edges that meet it there.
-    """
+def _meeting(edges: Edges, tol: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """For each end of ``edges`` (the starts, then the ends, (2E,) each): whether an edge
+    goes on from it in line (within ``_COLLINEAR_DEG``), whether every edge that meets
+    it there at an angle is a thin screen's (an end no edge meets counts as so met),
+    and the one edge that meets it there, or -1 (none, or several)."""
     from scipy.spatial import cKDTree
 
     count = len(edges)
-    neighbour = np.full(2 * count, -1, dtype=np.int64)
-    if count == 0:
-        return np.ones((0, 2)), neighbour.reshape(0, 2), np.zeros((0, 2), dtype=bool)
-    size = float(np.ptp(model.room.mesh.vertices, axis=0).max()) or 1.0
-    tol = 1e-6 * size
-    points = np.concatenate([edges.start, edges.end])  # the starts, then the ends
+    points = np.concatenate([edges.start, edges.end])
     outward = np.concatenate([-edges.direction, edges.direction])
     which = np.concatenate([np.arange(count), np.arange(count)])
-    collinear = np.zeros(2 * count, dtype=bool)
-    # Every edge fades where it does not go on, a solid wedge's as a thin screen's: each
-    # term its own part, by its boundary (_cumulative), as the BTM integral over the
-    # finite edge has it, which at a solid block's corner is within 0.15 dB of that
-    # integral (an end that stopped there stepped by up to 6.7 dB). A corner shares a
-    # term on a boundary through it (corners) where two thin screens' edges meet, and
-    # only there ("met"): where three edges meet (a box's corner), or a solid's, each
-    # edge gives its own part, half of a term on its boundary.
     thin = np.isclose(edges.wedge, 2.0)
+    collinear = np.zeros(2 * count, dtype=bool)
     met = np.ones(2 * count, dtype=bool)
+    neighbour = np.full(2 * count, -1, dtype=np.int64)
     pairs = cKDTree(points).query_pairs(tol, output_type="ndarray")
     if len(pairs):
         a, b = pairs[:, 0], pairs[:, 1]
@@ -781,6 +754,65 @@ def end_fades(model: TraceModel, edges: Edges) -> tuple[np.ndarray, np.ndarray, 
         np.add.at(met_by, b[meet], 1)
         neighbour[a[meet]], neighbour[b[meet]] = which[b[meet]], which[a[meet]]
         neighbour[met_by != 1] = -1
+    return collinear, met, neighbour
+
+
+def thin_ends(model: TraceModel, edges: Edges) -> np.ndarray:
+    """(E, 2) whether each end of ``edges`` is a thin screen's end where every edge that
+    meets it at an angle is a thin screen's too (a free end, a corner of thin screens, a
+    bend of a screen's top): the ends where paths over two edges in turn
+    (:meth:`EdgeDiffraction._double`) count by half on the end itself, as a path over
+    one edge fades there. At a solid's end (a box's corner, where three edges meet) the
+    paths over one edge fade too (:func:`end_fades`), but those over two stop at the
+    end as on an endless edge, on the end itself whole."""
+    count = len(edges)
+    if count == 0:
+        return np.zeros((0, 2), dtype=bool)
+    size = float(np.ptp(model.room.mesh.vertices, axis=0).max()) or 1.0
+    met = _meeting(edges, 1e-6 * size)[1]
+    thin = np.isclose(edges.wedge, 2.0)
+    return (np.concatenate([thin, thin]) & met).reshape(2, count).T.copy()
+
+
+def end_fades(model: TraceModel, edges: Edges) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(E, 2) whether the paths over each edge fade at its start and at its end (1.0) or
+    stop there (0.0, :func:`along_edge`), (E, 2) the one other edge that meets it there
+    at a corner of thin screens where both fade (:func:`corners`), or -1, and (E, 2)
+    whether a face across the edge closes the end, where the edge goes on as its image.
+
+    A path over an edge comes from the stretch of it round the point it touches, about a
+    Fresnel zone long; near an end only part of that stretch is there. An end the edge
+    goes on from, in a collinear edge or as its own image in a face across it (the
+    ground under a barrier's end or a building's corner, the wall a balcony front ends
+    at), cuts nothing off: 0, the paths stop there as on an endless edge. At any other
+    end (a free end, a corner where other edges meet it at any angle, a solid block's
+    corner, a bend of a screen's top) they fade: 1, each term of the edge the edge's own
+    part of it, as the
+    Biot-Tolstoy-Medwin integral over the finite edge has it near the path's point
+    (:func:`_cumulative`). On its shadow or reflection boundary a term then comes from
+    that point alone, so the edge carries all of the boundary's step while the point
+    lies on it, whatever the edges it meets do, and none past its end; away from the
+    boundary it fades through its end over the Fresnel zone, as do the terms of the
+    edges that meet it there.
+    """
+    count = len(edges)
+    if count == 0:
+        empty = np.full((0, 2), -1, dtype=np.int64)
+        return np.ones((0, 2)), empty, np.zeros((0, 2), dtype=bool)
+    size = float(np.ptp(model.room.mesh.vertices, axis=0).max()) or 1.0
+    tol = 1e-6 * size
+    points = np.concatenate([edges.start, edges.end])  # the starts, then the ends
+    outward = np.concatenate([-edges.direction, edges.direction])
+    which = np.concatenate([np.arange(count), np.arange(count)])
+    # Every edge fades where it does not go on, a solid wedge's as a thin screen's: each
+    # term its own part, by its boundary (_cumulative), as the BTM integral over the
+    # finite edge has it, which at a solid block's corner is within 0.15 dB of that
+    # integral (an end that stopped there stepped by up to 6.7 dB). A corner shares a
+    # term on a boundary through it (corners) where two thin screens' edges meet, and
+    # only there (thin_ends): where three edges meet (a box's corner), or a solid's,
+    # each edge gives its own part, half of a term on its boundary.
+    thin = np.isclose(edges.wedge, 2.0)
+    collinear, met, neighbour = _meeting(edges, tol)
     sides = edges.bisector()
     closed = _closed_ends(model, points, outward, np.concatenate([sides, sides]), tol)
     fade = np.where(~collinear & ~closed, 1.0, 0.0)
@@ -1392,6 +1424,9 @@ class EdgeDiffraction:
         if self.edges.fade is None or self.edges.corner is None or self.edges.closed is None:
             self.edges.fade, self.edges.corner, self.edges.closed = end_fades(model, self.edges)
         self.fades, self.closed = self.edges.fade, self.edges.closed
+        #: (E, 2) the ends that fade where paths over two edges count by half on the end
+        #: itself (thin_ends): a thin screen's, not a solid's.
+        self.two_fade = (self.fades > 0.0) & thin_ends(model, self.edges)
         self.corner_off = corners(self.edges)[1]
         #: The corners of solids the edges fade at (vertices): (E, 2) each end's vertex
         #: or -1, its edges, their ends, and the ray start off it.
@@ -1545,7 +1580,7 @@ class EdgeDiffraction:
             first += len(single["distance"])
         double = None
         if self.two_edges:
-            double = self._double(listener, max_delay_s, single, clusters, first)
+            double = self._double(listener, max_delay_s, single, clusters, first, left_out)
         if single is None and double is None:
             if clusters is not None:
                 self.ledger = (paths, clusters)
@@ -1667,8 +1702,10 @@ class EdgeDiffraction:
         together doubled its pressure. A listener on the face itself (on the wall, or at
         its far corner) has only the side in front of it, and its paths stay. The way
         still passes the edge of a path left out here, and the rays find the path:
-        :meth:`_in_line` counts its place among those of the way (with the source and
-        the listener swapped, the path left out is the one at the way's other end)."""
+        :meth:`_in_line` counts its place among those of the way, and :meth:`_double`
+        takes it as found for the side of a boundary within the rays' reach (with the
+        source and the listener swapped, the path left out is the one at the way's
+        other end)."""
         hearer = np.broadcast_to(listener, (len(c["edge"]), 3))
         tolerance = _TOLERANCE * self.size
         past = _past_face(
@@ -2405,10 +2442,18 @@ class EdgeDiffraction:
             "in_line": on_ways,
         }
 
-    def _double(self, listener, max_delay_s: float, single: dict | None, clusters, start: int):
+    def _double(
+        self,
+        listener,
+        max_delay_s: float,
+        single: dict | None,
+        clusters,
+        start: int,
+        left_out=None,
+    ):
         """The direct sound over two edges in turn (see the module notes), as
         :meth:`_single` gives the paths over one edge, with its pieces as rows from
-        ``start``."""
+        ``start``. ``left_out`` are the paths over one edge :meth:`_in_front` left out."""
         model, edges = self.model, self.edges
         tolerance = _TOLERANCE * self.size
         edge_s, side_s, _, rho_s, phi_s = self._source_side
@@ -2475,26 +2520,27 @@ class EdgeDiffraction:
                 ok[rows] = _clear_along(model, a[rows], b[rows], tolerance, planes[rows])
             else:
                 ok[rows] = _clear(model, a[rows], b[rows], beside=planes[rows])
-        # Whether the path touches each edge at an end of it that fades (end_fades), and
-        # the share of the wave on a term's boundary that the corner there hides
-        # (corner_shares). Where the two edges of a corner rise unequally and the one
-        # that rises more leaves the corner on the other's face side (a screen's top and
-        # its end edge, upright or not, a hanging screen's foot), the path over that one
-        # passes level with its end as just past it, where a path over two edges is
-        # gone: it is left out (the path over that edge alone is there, by the share of
-        # its end). The other edge's path is then as just past that end too: its term
-        # on its boundary takes half the wave the path over the next edge alone carries
-        # off it (half, on the lit side), or gives the rest of it (3/2, on the dark
-        # side, where that path is missing), as at a square corner, whatever the
-        # corner's angle. A piece of a top that rises from the corner on the open side
-        # of the other goes on past the way, and each edge gives the corner's share.
+        # Whether the path touches each edge at an end of it where paths over two edges
+        # count by half (a thin screen's end that fades, thin_ends), and the share of the
+        # wave on a term's boundary that the corner there hides (corner_shares). Where
+        # the two edges of a corner rise unequally and the one that rises more leaves
+        # the corner on the other's face side (a screen's top and its end edge, upright
+        # or not, a hanging screen's foot), the path over that one passes level with its
+        # end as just past it, where a path over two edges is gone: it is left out (the
+        # path over that edge alone is there, by the share of its end). The other edge's
+        # path is then as just past that end too: its term on its boundary takes half
+        # the wave the path over the next edge alone carries off it (half, on the lit
+        # side), or gives the rest of it (3/2, on the dark side, where that path is
+        # missing), as at a square corner, whatever the corner's angle. A piece of a top
+        # that rises from the corner on the open side of the other goes on past the way,
+        # and each edge gives the corner's share.
         at_end = []
         listeners = np.broadcast_to(listener, p2.shape)
         for before, point, after, t, e in (
             (np.broadcast_to(self.source, p1.shape), p1, p2, t1, e1),
             (p1, p2, listeners, t2, e2),
         ):
-            ends = np.column_stack([t == 0.0, t == edges.length[e]]) & (self.fades[e] > 0.0)
+            ends = np.column_stack([t == 0.0, t == edges.length[e]]) & self.two_fade[e]
             at = ends.any(axis=1)
             end = np.where(ends[:, 0], 0, 1)
             other = np.where(at, edges.corner[e, end], -1)
@@ -2557,10 +2603,25 @@ class EdgeDiffraction:
         # Which side of each edge's boundaries the path is on, and the path over the
         # other edge alone that each geometric wave continues there.
         has1, has2 = self._alone(single, e1, e2, phi_s1, phi_12, leave, graze)
+        # The paths over one edge the rays found, also those left out as behind a face
+        # (_in_front): with the source and the listener swapped, the path left out is
+        # the one over the edge at the face's other end, and the rays find the same.
+        seen1, seen2 = has1, has2
+        if left_out is not None:
+            keys = ("edge", "kind", "plane", "t_k")
+            over_one = left_out
+            if single is not None:
+                over_one = {key: np.concatenate([single["c"][key], left_out[key]]) for key in keys}
+            seen1, seen2 = self._alone({"c": over_one}, e1, e2, phi_s1, phi_12, leave, graze)
         # The path over the other edge alone, which the source (or the listener) sees
         # round a screen's end, continues the wave along the screen's face on its side,
         # not along the other face: that one carries no geometric wave of theirs.
-        for has, n, point, end in ((has1, n1, p1, self.source), (has2, n2, p2, listener)):
+        for has, n, point, end in (
+            (has1, n1, p1, self.source),
+            (has2, n2, p2, listener),
+            (seen1, n1, p1, self.source),
+            (seen2, n2, p2, listener),
+        ):
             beyond = np.einsum("ij,ij->i", end - point, side) < -tolerance
             has[along & np.isclose(n, 2.0) & beyond] = -1
         angle1 = boundary_angles(n1, phi_21, phi_s1)
@@ -2570,16 +2631,18 @@ class EdgeDiffraction:
         # the source a fraction of a millimetre below the line of their tops) that path
         # can be there on the dark side, or missing on the lit one. The side is then the
         # one that agrees with it: the source (at the first edge) or the listener (at
-        # the second) counts as mirrored in the boundary, that little way across.
+        # the second) counts as mirrored in the boundary, that little way across. The
+        # path counts as found where the rays find it, also where it is left out as
+        # behind a face (seen1, seen2), so that the side is the same both ways round.
         reach = 2.0 * offset
-        for angle, rho_end, rho_edge, has, moved, fixed in (
-            (angle1, rho_from[e1], rho_21, has1, phi_s1, phi_21),
-            (angle2, rho_to[e2], rho_12, has2, phi_r2, phi_12),
+        for angle, rho_end, rho_edge, seen, moved, fixed in (
+            (angle1, rho_from[e1], rho_21, seen1, phi_s1, phi_21),
+            (angle2, rho_to[e2], rho_12, seen2, phi_r2, phi_12),
         ):
             a = angle[:, 0]
             across = np.abs(a) * rho_end * rho_edge / (rho_end + rho_edge)
             wrong = (np.abs(a) > _ON_BOUNDARY) & (across <= reach)
-            wrong &= (a > 0.0) != (has[:, 0] >= 0)
+            wrong &= (a > 0.0) != (seen[:, 0] >= 0)
             moved[wrong] += 2.0 * a[wrong] * np.sign(moved[wrong] - fixed[wrong])
         angle1 = boundary_angles(n1, phi_21, phi_s1)
         angle2 = boundary_angles(n2, phi_r2, phi_12)
@@ -2658,11 +2721,12 @@ class EdgeDiffraction:
             / (r1[:, None, None] * (radius1 + r0[:, None, None]))
         )
         # A path over two edges stops at the ends of its edges: it is there on the edge
-        # and gone past its end. At an end that fades (end_fades) it counts by half,
-        # midway between the two, as a path over one edge does there, and a term on its
-        # boundary by the share of its wave the corner hides from the way on to the next
-        # point, or the rest of it, as for a path over one edge (_single): so the paths
-        # over the two pieces of a bent edge, at their joint, are one path, not two.
+        # and gone past its end. At a thin screen's end that fades (thin_ends) it counts
+        # by half, midway between the two, as a path over one edge does there, and a
+        # term on its boundary by the share of its wave the corner hides from the way on
+        # to the next point, or the rest of it, as for a path over one edge (_single): so
+        # the paths over the two pieces of a bent edge, at their joint, are one path, not
+        # two. At a solid's end it counts whole, as on an endless edge.
         shares = []
         for (half, hidden, times, through), n, phi, phi_from, lit in (
             (at_end[0], n1, phi_21, phi_s1, lit1),
