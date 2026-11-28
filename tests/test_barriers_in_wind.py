@@ -1179,6 +1179,28 @@ def test_no_step_where_the_direct_sound_rises_past_a_building_s_roof_at_its_corn
     assert np.all(np.abs(np.diff(level, axis=0)) < 0.05)
 
 
+def test_no_step_where_the_path_round_a_building_s_corner_passes_its_top_in_wind() -> None:
+    """60 m downwind of the building, at (60, 28), the straight path round the near
+    corner's vertical edge touches it at the roof's 6 m with the listener 15.8085 m up.
+    That edge's top fades (a box's corner) and the path goes on past it, fading out, its
+    copies in the weather with it: 1 mm either side the level in the `windy` preset
+    steps by no more than 0.1 dB in every band (0.04 dB measured). A guard: with the
+    path past the top kept on its straight legs, as a path round no edge, it stepped by
+    1.4 dB at 2 kHz; with its copies turned by the weather's field over the straight
+    paths', where those all but cancel (the path off the ground touches the edge 1.3 m
+    lower, less faded than the one through the air), by 5.8 dB."""
+    room = Room.from_scene(
+        scene(
+            listeners=[(60.0, 28.0, z) for z in (15.808, 15.809)],
+            barriers=(),
+            buildings=(BUILDING,),
+            ir_length_s=0.5,
+        )
+    )
+    level = [10.0 * np.log10(total_energy(early_paths(room, listener=f"l{k}"))) for k in (0, 1)]
+    assert np.all(np.abs(np.diff(level, axis=0)) < 0.1)
+
+
 def test_no_step_where_the_direct_sound_rises_past_a_barrier_s_top_corner() -> None:
     """60 m downwind, 2 m behind the end's shadow boundary, the direct sound's eigenray
     passes the end at the barrier's 4 m top with the listener 12.2282 m up (its straight
