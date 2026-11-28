@@ -1730,9 +1730,9 @@ place (x = -35 m; 0.37 dB(A) rms over the pass), the pavement's and the balcony'
 and 0.17 dB apart on the balcony.
 
 On the pavement, the balcony and `balcony_2m` the early level changes by at most 0.15,
-0.14 and 0.11 dB(A) from one 10 cm to the next, and in the garden by at most 1.40 dB(A),
+0.14 and 0.11 dB(A) from one 10 cm to the next, and in the garden by at most 1.39 dB(A),
 where 1 kHz swings by 2.5 dB at x = 28.8 m and does so smoothly 1 cm apart; without the
-fade the garden's level steps by up to 12.2 dB(A) from one 10 cm to the next. The steps
+fade the garden's level steps by up to 11.0 dB(A) from one 10 cm to the next. The steps
 left that stand out by more than 0.1 dB in some band 1 cm apart, but at 8 kHz, where a
 centimetre is a quarter of a wavelength and the level swings by up to 0.72 dB from one
 to the next (four more at 4 kHz in the garden, at x = 19.40, 28.69, 28.72 and 28.88 m,
@@ -1742,41 +1742,38 @@ it stands out in dB(A) and in the same band without the fade (`validation/walks.
 
 | car at x (m) | listener | stands out (dB) | in | dB(A) | without the fade (dB) |
 |---:|---|---:|---|---:|---:|
-| -41.39 | garden | 1.12 | 1 kHz | 0.52 | 0.00 |
+| -41.39 | garden | 1.13 | 1 kHz | 0.52 | 0.00 |
 | -39.92 | balcony | 0.17 | 63 Hz | 0.01 | 0.00 |
-| -39.92 | garden | 0.51 | 63 Hz | 0.02 | 0.00 |
+| -39.92 | garden | 0.47 | 63 Hz | 0.02 | 0.00 |
 | -14.07 | garden | 0.82 | 125 Hz | 0.30 | 0.00 |
-| 9.99 | garden | 0.83 | 63 Hz | 0.03 | 0.97 |
-| 10.01 | balcony_2m | 0.10 | 125 Hz | 0.00 | 0.08 |
-| 10.02 | garden | 1.06 | 63 Hz | 0.10 | 0.96 |
-| 14.28 | balcony_2m | 0.16 | 125 Hz | 0.00 | 0.04 |
-| 15.98 | balcony_2m | 0.15 | 125 Hz | 0.00 | 0.03 |
-| 18.93 | balcony_2m | 0.17 | 125 Hz | 0.03 | 0.00 |
+| 9.99 | garden | 0.83 | 63 Hz | 0.03 | 0.88 |
+| 10.01 | balcony_2m | 0.11 | 125 Hz | 0.00 | 0.09 |
+| 10.02 | garden | 1.07 | 63 Hz | 0.07 | 0.94 |
+| 14.31 | balcony_2m | 0.14 | 125 Hz | 0.00 | 0.00 |
+| 18.93 | balcony_2m | 0.19 | 125 Hz | 0.03 | 0.00 |
 | 24.34 | pavement | 0.12 | 63 Hz | 0.00 | 0.00 |
 | 25.31 | balcony | 0.13 | 63 Hz | 0.00 | 0.00 |
-| 30.01 | garden | 1.30 | 63 Hz | 0.01 | 1.36 |
-| 37.20 | garden | 0.51 | 125 Hz | 0.02 | 0.00 |
-| 53.96 | pavement | 0.16 | 250 Hz | 0.01 | 0.05 |
-| 58.21 | pavement | 0.24 | 250 Hz | 0.00 | 0.00 |
-| 58.47 | pavement | 0.11 | 250 Hz | 0.00 | 0.00 |
-| 60.03 | balcony | 0.23 | 63 Hz | 0.06 | 0.00 |
-| 60.19 | balcony_2m | 0.30 | 63 Hz | 0.05 | 0.00 |
-| 60.70 | pavement | 0.25 | 250 Hz | 0.00 | 0.00 |
+| 30.01 | garden | 1.24 | 63 Hz | 0.01 | 1.41 |
+| 37.20 | garden | 0.53 | 125 Hz | 0.02 | 0.00 |
+| 58.21 | pavement | 0.25 | 250 Hz | 0.00 | 0.00 |
+| 58.47 | pavement | 0.12 | 250 Hz | 0.00 | 0.00 |
+| 60.03 | balcony | 0.26 | 63 Hz | 0.06 | 0.00 |
+| 60.19 | balcony_2m | 0.35 | 63 Hz | 0.05 | 0.00 |
+| 60.70 | pavement | 0.24 | 250 Hz | 0.00 | 0.00 |
 | 62.09 | balcony | 0.13 | 63 Hz | 0.00 | 0.00 |
-| 63.10 | pavement | 0.19 | 63 Hz | 0.00 | 0.00 |
+| 63.10 | pavement | 0.20 | 63 Hz | 0.00 | 0.00 |
 | 65.34 | balcony_2m | 0.19 | 500 Hz | 0.08 | 0.00 |
-| 66.62 | balcony | 0.19 | 63 Hz | 0.06 | 0.00 |
+| 66.62 | balcony | 0.18 | 63 Hz | 0.06 | 0.00 |
 
 The paths over the barrier's top and round its end at x = 44 m, the edge diffraction's
 own and the fade's terms of the same paths, fade out past the ends, as the barrier is a
 thin screen. The steps left are terms that still stop where the point they diffract at
 leaves the end of its edge (see [Known issues](#known-issues-of-the-edge-fade)), where
-traced (all but those at -39.92 m in the garden, 9.99 to 10.02, 14.28, 30.01, 53.96,
-58.21, 58.47 and 63.10 m): mostly the fade's
+traced (all but those at -39.92 m in the garden, 9.99 to 10.02, 14.31, 30.01, 58.21,
+58.47 and 63.10 m): mostly the fade's
 terms of second-order reflections that the barrier's top (x = 14 to 44 m), its end or a
 corner of the offices or the houses cuts off, which the edge diffraction (`first_order`)
-has no path for, and at 15.98 m the path over the houses' eaves, a solid wedge, at their
-end. The largest in dB(A), at -41.39 m, is the term of a reflection off the houses'
+has no path for. The largest in dB(A), at -41.39 m, is the term of a reflection off the houses'
 front and the offices' façade that reaches the top's end at x = 14 m; 2 cm before it,
 just outside the centimetres walked there, another of the fade's terms steps by
 0.57 dB(A) (a one-off check). The dips at 9.99 and 10.02 m are the next paragraph's.
@@ -1908,7 +1905,7 @@ theory gives +6.0 dB on both sides.
   leg that stops a path, the image's term is found on the leg on the other side of the
   reflection): on paths over two edges (`second_order`) and for the fade's terms of
   paths the edge diffraction does not have, such as second-order reflections that an
-  edge cuts off. Along the street such terms step by up to 1.11 dB in one band and
+  edge cuts off. Along the street such terms step by up to 1.13 dB in one band and
   0.57 dB(A) (see above). A path over two
   edges stops likewise where it leaves the end of one of them, while the paths over
   each edge alone fade out past the end: just over the tops of two barriers in a row,

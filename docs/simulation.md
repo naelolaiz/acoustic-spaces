@@ -478,7 +478,7 @@ with the direct sound found over its top, the level would step by up to 3.4 dB a
 [validation report](validation.md#edge-diffraction-against-the-exact-solution)). Steps
 are left where a term still stops at the end of its edge, as the fade's terms of
 reflections that the edge diffraction has no path for do: driving the `street`
-example's car past the barrier 1 cm at a time, up to 1.11 dB in one band and
+example's car past the barrier 1 cm at a time, up to 1.13 dB in one band and
 0.57 dB(A). And indoors, where paths add in energy from 250 Hz up, the sound bent round
 edges is kept as waves
 (`engine.clusters` in the [API reference](api.md#edge-diffraction)): a term continues
