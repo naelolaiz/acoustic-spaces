@@ -1404,14 +1404,9 @@ class Refraction(Section):
         edges = self._edge_set()
         laid = self._laid_edges()
         upright = np.abs(edges.direction[:, 2]) >= 1.0 - 1e-9
-        own = int(paths.edge[i])
         out = []
         for corner in paths.points[i][1:-1]:
             on = _on_edges(edges, corner, self.tolerance)
-            if not len(on) and self._past_fading_end(own, corner):
-                # On the edge's line past an end that fades, which the path fades out
-                # past: round the edge still, as just inside the end.
-                on = np.array([own])
             if not len(on):
                 continue  # off the ground
             on = [int(e) for e in on if upright[e]]
@@ -1431,20 +1426,6 @@ class Refraction(Section):
         if edges.fade is None or edges.corner is None or edges.closed is None:
             edges.fade, edges.corner, edges.closed = end_fades(self.model, edges)
         return edges
-
-    def _past_fading_end(self, e: int, point: np.ndarray) -> bool:
-        """Whether ``point`` lies on the line of edge ``e`` past one of its ends that
-        fades, within the tolerance: where a path over the edge touches the line as it
-        fades out."""
-        edges = self._faded_edges()
-        direction = edges.direction[e]
-        v = np.asarray(point, dtype=float) - edges.start[e]
-        t = float(np.sum(v * direction))
-        if float(np.sqrt(np.sum((v - t * direction) ** 2))) > self.tolerance:
-            return False
-        if t < -self.tolerance:
-            return bool(edges.fade[e, 0] > 0.0)
-        return t > float(edges.length[e]) + self.tolerance and bool(edges.fade[e, 1] > 0.0)
 
     def _elsewhere(self, paths: EarlyReflections, i: int, roofs: bool = False) -> bool:
         """Whether the path ``i`` of ``paths`` reflects off anything but the ground (with

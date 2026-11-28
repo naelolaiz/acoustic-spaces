@@ -6439,12 +6439,15 @@ Results:
   their way: those shares, sampled every metre of each leg, come out 0.495 for the way
   round the end and 0.49 along the listener's line (0.5 exactly); sampled every
   millimetre, the step is 0.00 dB at 4 and 8 kHz. At a building's corner the paths
-  round its vertical edge stop where they would touch it above the roof, the edges of
-  a box's corner stopping as an endless edge would: past a building 6 m high (x 20 to
-  30 m, the source at the origin 1 m up) a listener at (60, 28) rising past that point
-  (15.808 m up) steps 1 mm by 1.3 to
-  3.0 dB in still air and by 0.7 to 2.6 dB in the `windy` preset downwind, where the
-  copies of those paths stop with them. 60 m downwind the level on the
+  round its vertical edge go on past the roof's corner, fading out there as the
+  edges of a box's corner do, and their copies in the weather with them: past a
+  building 6 m high (x 20 to 30 m, the source at the origin 1 m up) a listener at
+  (60, 28) rising past where the straight path round the corner touches the roof's
+  corner (15.8085 m up) steps 1 mm by at most 0.04 dB in still air. In the `windy`
+  preset downwind it steps there by up to 1.36 dB at 2 kHz and 0.84 dB at 250 Hz
+  (0.45 dB or less in the other bands): past the top the path through the air keeps
+  its straight legs, as a path round no edge, while its partner off the ground still
+  takes the weather's field. 60 m downwind the level on the
   boundary is the open ground's less 6.12 to 5.83 dB from 250 Hz to 8 kHz (half the
   field, 6.02 dB, for a half-plane; 6.47 to 5.74 dB in still air) and 1 m into the lit
   side within 0.31 dB of the half-plane's Fresnel factor from 1 to 8 kHz. 60 m upwind
