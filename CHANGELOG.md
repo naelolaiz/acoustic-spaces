@@ -370,6 +370,35 @@
   the barrier's top, a roof, a slanted barrier and where the parabolic equation starts
   did not come out of the scenes they state; as the wind starts the level steps by up
   to 0.29 dB over a ground given by absorption coefficients (a known issue).
+- Fixed (results change): a solid's edges stopped dead at their free ends, as if they
+  went on, so near a block's corner the level stepped by up to 6.2 dB at 63 Hz and was
+  up to 3.9 dB from the exact solution (BTM). Every free end now fades as a thin
+  screen's does, each term taking its own part of the edge as BTM's integral has it, and
+  where three edges of a solid meet, a term on a boundary through the corner takes the
+  share of the wave the solid hides from the way. Past the corners of solid prisms (a
+  block over and under its top and diagonally past its corner, corners of 135° and 45°,
+  a thick barrier's end and buildings on a hard ground) the level is within 0.34 dB of
+  BTM and steps as it does within 0.08 dB (`validation/edge_diffraction.py`), and the
+  method's error a spread lists for the corners of edges falls to 0.34 dB at 63 Hz (was
+  3.88). Paths over two edges (`second_order`) still stop at the ends. The early levels
+  move where a solid's edge ends near a path: in the street (62 of 64 pairs, by up to
+  1.43 dB at 125 Hz), the railway (17 of 20, up to 1.17 dB at 1 kHz at 7.5 m, where the
+  top edge of the house's front no longer counts as endless), the stadium (224 of 299,
+  up to 0.99 dB at 125 Hz) and the leaky classroom (0.16 dB at 63 Hz); in BRAS CR4,
+  whose stage steps' 1 m edges counted as endless, by up to 4.1 dB at 63 Hz and 2.2 dB
+  at 125 Hz and within 0.3 dB from 250 Hz up (two pairs). The other 25 examples do not
+  change, and runs take about as long (the street's early stage 6 % longer). In wind,
+  behind a building's corner where the straight path passes the roof's corner, the level
+  steps by up to 1.36 dB at 2 kHz, where it stepped by 0.93 dB, and by up to 0.84 dB in
+  the other bands, where it stepped by up to 2.6 dB (0.04 dB in still air; a known
+  issue).
+- Fixed (results change): a path and its reverse could differ beside a face along the
+  way. Outdoors the rays missed the ground's copy of a reflection off a wall the source
+  sees nearly edge-on, and the edge terms at the wall's ends went on without it: over a
+  grid of places along the street's walls a path and its reverse were up to 4.5 dB
+  apart, now 2.2 dB (0.12 dB on average, was 0.26). In first order an edge in line with
+  a face along the way took a row one way and none the other: over a grid round prisms
+  up to 0.34 dB apart, now 0.17 dB.
 
 **Tests and CI**
 
