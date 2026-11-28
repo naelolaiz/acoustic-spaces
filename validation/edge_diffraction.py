@@ -82,8 +82,9 @@ mode each check names (``early_paths`` where named): the specular paths, the edg
 diffraction and the terms that make paths fade at edges. Every comparison is of the
 energy in each octave band, averaged over the engine's eight frequencies in the band
 (BTM's at a shadow boundary, past a screen's corners of other angles, past the corners
-of prisms and at the line of sight over a free strip over 96), relative to the direct sound in free field over
-the same distance. Where a check says so, the engine's levels are given twice: with its
+of prisms and at the line of sight over a free strip over 96), relative to the direct
+sound in free field over the same distance. Where a check says so, the engine's levels
+are given twice: with its
 paths and the terms of their coefficients added in energy, and in the 63 and 125 Hz
 bands in pressure, as the engine adds them there by default
 (``simulation.early.coherent_max_band_hz``); the walks past corners and over a free
