@@ -82,10 +82,10 @@ mode each check names (``early_paths`` where named): the specular paths, the edg
 diffraction and the terms that make paths fade at edges. Every comparison is of the
 energy in each octave band, averaged over the engine's eight frequencies in the band
 (BTM's at a shadow boundary, past a screen's corners of other angles, past the corners
-of prisms and at the line of sight over a free strip over 96), relative to the direct
-sound in free field over the same distance. Where a check says so, the engine's levels
-are given twice: with its paths and the terms of their coefficients added in energy,
-and in the 63 and 125 Hz bands in pressure, as the engine adds them there by default
+of prisms and at the line of sight over a free strip over 96), relative to the direct sound in free field over
+the same distance. Where a check says so, the engine's levels are given twice: with its
+paths and the terms of their coefficients added in energy, and in the 63 and 125 Hz
+bands in pressure, as the engine adds them there by default
 (``simulation.early.coherent_max_band_hz``); the walks past corners and over a free
 strip have every band in pressure. BTM takes the engine's speed of sound in the
 scenes' air, at 20 °C.
@@ -439,19 +439,11 @@ def _cross_y(source, receiver) -> float:
     return source[1] + (receiver[1] - source[1]) * rs / (rs + rr)
 
 
-def _double_path(paths, e1: Edge, e2: Edge) -> tuple[np.ndarray, np.ndarray]:
-    """The points on the two edges ``e1`` and ``e2`` of the one path over them (of the
-    edge diffraction alone: products of the fade's terms run over two edges too, and the
-    field over a row of edges stands on the straight way)."""
-
-    def off(point, edge: Edge) -> float:
-        along = np.asarray(point) - edge.origin
-        return float(np.linalg.norm(along - (along @ edge.direction) * edge.direction))
-
-    double = [
-        p for p in paths.points if len(p) == 4 and off(p[1], e1) < 1e-6 and off(p[2], e2) < 1e-6
-    ]
-    assert len(double) == 1, f"{len(double)} paths over the two edges"
+def _double_path(paths) -> tuple[np.ndarray, np.ndarray]:
+    """The points on the two edges of the one path over two edges (of the edge
+    diffraction alone: products of the fade's terms run over two edges too)."""
+    double = [p for p in paths.points if len(p) == 4]
+    assert len(double) == 1, f"{len(double)} paths over two edges"
     return double[0][1], double[0][2]
 
 
@@ -488,7 +480,7 @@ def second_order(folder: Path) -> list[dict]:
         room = _room(folder, "second", quads, source, receiver)
         _, level = engine(room, "second_order")
         _, pressure = engine(room, "second_order", coherent=COHERENT)
-        p1, p2 = _double_path(engine(room, "second_order", fade=False)[0], e1, e2)
+        p1, p2 = _double_path(engine(room, "second_order", fade=False)[0])
         centres = (float((p1 - e1.origin) @ e1.direction), float((p2 - e2.origin) @ e2.direction))
         began = time.perf_counter()
         btm = btm_second(e1, e2, source, receiver, centres, half)
@@ -596,7 +588,7 @@ def close_screens(folder: Path) -> list[dict]:
         e2 = Edge([gap, 0, rise], [0, 1, 0], [0, 0, -1], [1, 0, 0], 2.0)
         quads = screen_quads() + screen_quads(gap, rise)
         room = _room(folder, "close", quads, source, receiver)
-        p1, p2 = _double_path(engine(room, "second_order", fade=False)[0], e1, e2)
+        p1, p2 = _double_path(engine(room, "second_order", fade=False)[0])
         centres = (float((p1 - e1.origin) @ e1.direction), float((p2 - e2.origin) @ e2.direction))
         btm = btm_second(e1, e2, source, receiver, centres, False)
         # Where one end sees past the other screen's top to an edge, BTM's first order
@@ -1076,43 +1068,6 @@ def grazing_two_screens(folder: Path, heights=(1e-3, -1e-3)) -> dict:
             row[f"{mode}_db"] = whole_early_stage(room).tolist()
         out["rows"].append(row)
     return out
-
-
-def grazing_limit(row, length: float, step: float = 2e-3, reach: float = 40.0) -> float:
-    """The level (dB re the free field) at grazing incidence, in the limit of high
-    frequencies, past a row of rigid thin screens and flat tops whose edges all lie on
-    the line from the source to the listener, ``length`` m apart. ``row`` lists each
-    screen or top as (distance from the source, width), the width 0 for a screen. There
-    the paraxial field is the same at every frequency, and a heat kernel marches it
-    across the line on a grid of ``step`` m out to ``reach`` m (lengths in units in which
-    the kernel spreads by one over a metre along the way): a screen keeps what is above
-    the line, a rigid top reflects it (the field and its image in the top's plane), and
-    past a top nothing is below the line. One screen gives 1/2, two give
-    1/4 + atan(sqrt(a c / (b (a + b + c)))) / (2 pi) (:func:`grazing_two_screens`)."""
-    z = np.arange(-reach, reach + step / 2.0, step)
-    size = 2 * len(z)
-
-    def spread(u, run: float) -> np.ndarray:
-        kernel = np.exp(-(z**2) / (2.0 * run)) * step / math.sqrt(2.0 * math.pi * run)
-        kernel = np.roll(np.concatenate([kernel, np.zeros_like(kernel)]), -(len(z) // 2))
-        return np.fft.irfft(np.fft.rfft(u, size) * np.fft.rfft(kernel), size)[: len(z)]
-
-    at, u = 0.0, None
-    for x, width in row:
-        u = (
-            np.exp(-(z**2) / (2.0 * x)) / math.sqrt(2.0 * math.pi * x)
-            if u is None
-            else spread(u, x - at)
-        )
-        u = np.where(z >= 0.0, u, 0.0)
-        at = x
-        if width > 0.0:
-            # The rigid top: the field and its image, which spread as one even field.
-            u = spread(u + u[::-1] - np.where(np.abs(z) < step / 2.0, u, 0.0), width)
-            u = np.where(z >= 0.0, u, 0.0)
-            at = x + width
-    u = spread(u, length - at)
-    return float(20.0 * np.log10(u[np.argmin(np.abs(z))] * math.sqrt(2.0 * math.pi * length)))
 
 
 #: Where the source stands above the plane of a 10 m block's top, 10 m before it, and

@@ -6,7 +6,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import scipy.special
 
 from acoustic_spaces import Room, Scene, simulate
 from acoustic_spaces.calibration import with_absorption
@@ -1320,46 +1319,25 @@ def test_sound_that_grazes_an_absorbing_top_from_above_loses_what_the_ground_wav
         np.testing.assert_allclose(levels[1] - levels[0], loss, atol=tolerance)
 
 
-#: The two-dimensional wave calculation's level over two screens 10 m apart, the source
-#: 10 m before the first and the listener 5 m past the second, both a centimetre above
-#: the line of the tops (validation/rows_wave.json, "two screens at 0 and 10 | free |
-#: S +0.01 | L +0.01"), 63 to 500 Hz, dB re the free field.
-TWO_SCREENS_GRAZING_WAVE_DB = (-8.19, -8.75, -9.12, -9.40)
-
-
 def test_two_screens_in_a_row_at_grazing_incidence(tmp_path: Path) -> None:
-    # The source and the listener a millimetre above the line of two screens' tops, and
-    # a millimetre below it, 10 m before the first and 5 m past the second, the screens
-    # 10 m apart. Two knife edges at grazing incidence leave 1/4 + atan(sqrt(a c / (b (a
-    # + b + c)))) / (2 pi) of the free field at high frequencies, 0.317 or -9.98 dB here.
+    # The source and the listener a millimetre above the line of two screens' tops, 10 m
+    # before the first and 5 m past the second, the screens 10 m apart: of the direct
+    # sound less each top's term, the path over both gives back what they take twice.
+    # Two knife edges at grazing incidence leave 1/4 + atan(sqrt(a c / (b (a + b +
+    # c)))) / (2 pi) of the free field at high frequencies, 0.317 or -9.98 dB here. The
+    # product of the two edges' coefficients, each in the other's transition zone (a
+    # known issue), gives 1/4, 2.06 dB less: just below the line, where the path over
+    # both is all there is, the engine is that far below, and just above it between
+    # the two (1.0 to 1.3 dB below from 2 kHz up; it was 7.6 to 9.5 dB below).
     grazing = edge_diffraction.grazing_two_screens(tmp_path)
-    closed = grazing["closed_form_db"]
-    assert closed == pytest.approx(-9.98, abs=0.005)
+    assert grazing["closed_form_db"] == pytest.approx(-9.98, abs=0.005)
+    product = 20.0 * math.log10(0.25) - grazing["closed_form_db"]
+    assert product == pytest.approx(-2.06, abs=0.005)
     above, below = (np.array(row["second_order_db"]) for row in grazing["rows"])
-    # From 63 to 500 Hz the level is the wave calculation's. That is within 0.15 dB of
-    # the exact solution for one screen (rows.REFERENCE_LIMIT_DB), and a millimetre
-    # from the line instead of its centimetre changes the field by less than 0.07 dB
-    # there (8.7 dB times the Fresnel parameter, 0.007 at 500 Hz): within 0.25 dB. The
-    # engine is 0.17 dB below it at most (at 63 Hz, below the line). A 3-D wave
-    # calculation (finite differences, 10 and 20 cm cells, extrapolated) puts the
-    # engine within 0.1 dB of it at 63 and 125 Hz, 5 cm above the line.
-    wave = np.array(TWO_SCREENS_GRAZING_WAVE_DB)
-    for level in (above, below):
-        np.testing.assert_allclose(level[:4], wave, atol=0.25)
-    # Above 500 Hz the level comes down to the closed form as the wave calculation's
-    # does, by the leading term of the Fresnel integrals near grazing incidence, which
-    # goes as one over the square root of the frequency: the wave calculation's excess
-    # over the closed form is 1.79, 1.23, 0.86 and 0.58 dB from 63 to 500 Hz, about
-    # 1/sqrt(2) less an octave up. From 1 to 8 kHz the excess is that at 500 Hz times
-    # sqrt(500 Hz / f) within 0.15 dB (the engine is up to 0.07 dB above that, and
-    # 0.05 dB below it). It was 0.8 to 1.5 dB below the closed form above the line, and
-    # 2.06 dB below it below the line, where the product of the two edges'
-    # coefficients, each in the other's transition zone, gave 1/4.
-    expected = (wave[3] - closed) * 2.0 ** (-np.arange(1, 5) / 2.0)
-    for level in (above, below):
-        np.testing.assert_allclose(level[4:] - closed, expected, atol=0.15)
-    # Across the line the level is continuous, as the field is (within 0.12 dB).
-    np.testing.assert_allclose(above, below, atol=0.15)
+    error = above[5:] - grazing["closed_form_db"]
+    assert np.all(error < -0.8) and np.all(error > -1.5), error
+    error = below[5:] - grazing["closed_form_db"]
+    assert np.all(np.abs(error - product) < 0.1), error
     alone = np.array(grazing["rows"][0]["first_order_db"])
     assert np.all(alone[5:] < -30.0)
 
@@ -1443,15 +1421,6 @@ def test_two_screens_with_one_end_level_with_their_tops(tmp_path: Path, swap: bo
     assert np.abs(level(-1e-4) - below).max() < 0.15
 
 
-#: The two-dimensional wave calculation's level (validation/rows.py's fdtd and
-#: point_source) over the scenes of the next test, by the gap between the tops, 63 to
-#: 500 Hz, dB re the free field.
-TOPS_IN_A_ROW_WAVE_DB = {
-    5.0: (-7.36, -7.52, -7.85, -7.96),
-    0.02: (-5.19, -5.44, -5.60, -5.75),
-}
-
-
 @pytest.mark.parametrize("gap", [5.0, 0.02])
 def test_tops_in_a_row_are_one_wave_in_the_bands_that_add_in_energy(
     tmp_path: Path, gap: float
@@ -1477,26 +1446,7 @@ def test_tops_in_a_row_are_one_wave_in_the_bands_that_add_in_energy(
         levels.append(edge_diffraction.whole_early_stage(room))
     pressure, energy = levels
     assert np.abs(energy[:4] - pressure[:4]).max() < 1.2, energy - pressure
-    # From 63 to 500 Hz, in pressure and in energy, the level is the two-dimensional
-    # wave calculation's (validation/rows.py's fdtd and point_source, the scene on its
-    # 2 cm grid: the slot from 5.00 to 5.02 m) within 0.4 dB, the limit the rows module
-    # keeps to in free space (rows.LIMITS). The engine is within 0.09 dB of it over the
-    # two tops, and 0.22 to 0.36 dB above it over the slotted top (the 10 m top without
-    # the slot reads -5.17 to -5.68 dB there).
-    wave = np.array(TOPS_IN_A_ROW_WAVE_DB[gap])
-    for level in (pressure, energy):
-        np.testing.assert_allclose(level[:4], wave, atol=0.4)
-    # Above 500 Hz the level comes down towards the limit at grazing incidence of high
-    # frequencies (-8.51 and -6.18 dB, edge_diffraction.grazing_limit), which a
-    # centimetre above the tops it nears only slowly (the Fresnel parameter of edges 5 m
-    # apart is 0.04 at 8 kHz there): between that limit and the wave calculation's level
-    # at 500 Hz, to the same 0.4 dB. Main read -6.25 to -6.31 dB over the two tops from
-    # 1 to 8 kHz, 1.3 dB above that bound.
-    row = [(10.0, width), (10.0 + width + gap, width)]
-    limit = edge_diffraction.grazing_limit(row, listener[0] - source[0])
-    assert limit == pytest.approx(-8.51 if gap == 5.0 else -6.18, abs=0.01)
-    for level in (pressure, energy):
-        assert np.all(level[4:] > limit) and np.all(level[4:] < wave[3] + 0.4), level
+    assert -8.0 < min(pressure.min(), energy.min()) and max(pressure.max(), energy.max()) < -5.5
 
 
 def _screen_from(x: float, y: float) -> list:
@@ -1579,33 +1529,19 @@ def _upright(start: tuple, end: tuple, top: float = 0.0, top_end: float | None =
 def test_a_way_through_the_end_of_a_screen_in_a_row(tmp_path: Path) -> None:
     # A long screen and, behind it, an oblique one that ends where the way passes, the
     # source and the listener exactly level with both tops. At its end the oblique
-    # top's term is half the whole edge's, and the path over both tops fades through
-    # the end as the paths over each top alone do: the level is the one a millimetre
-    # above the tops, and those with the way a millimetre inside the end and outside
-    # it, as Kirchhoff's approximation has the field (-7.78 dB at all three from 63 to
-    # 500 Hz, a millimetre being far below the Fresnel zone's size there). It was that
-    # outside the end, 5.5 to 6.0 dB above the level a millimetre above the tops, and,
-    # with the path over both stopping at the end, 1.3 to 3.5 dB from either side.
+    # top's term is half the whole edge's, and the path over both tops counts by half:
+    # the level is the one a millimetre above the tops, between those with the way a
+    # millimetre inside the end and outside it (it was that outside the end, 5.5 to
+    # 6.0 dB above the level a millimetre above the tops). From 3 mm above the tops the
+    # path over both no longer touches the end to within the rounding and counts whole
+    # or not at all, as the screen turns: a known issue.
     far = edge_diffraction.EXTENT
     quads = edge_diffraction.screen_quads(0.0) + _upright((10.0, 0.0), (10.0 - far, far))
     ends = np.array([[-10.0, 0.0, 0.0], [15.0, 0.0, 0.0]])
     level = _past(tmp_path, quads, *ends)
     np.testing.assert_allclose(level, _past(tmp_path, quads, *(ends + [0.0, 0.0, 1e-3])), atol=0.1)
-    for y in (1e-3, -1e-3):
-        np.testing.assert_allclose(
-            _past(tmp_path, quads, *(ends + [0.0, y, 0.0])), level, atol=0.05
-        )
-    # Kirchhoff's level is the limit at high frequencies, which the level nears as one
-    # over the square root of the frequency, as over two screens at grazing incidence
-    # (0.65 dB above it at 500 Hz): from 4 kHz up within 0.25 dB of it. Below, the
-    # rigid screens' faces, which Kirchhoff leaves out, put the level higher: with the
-    # second screen square to the way, a 3-D wave calculation (finite differences, 10
-    # and 20 cm cells, extrapolated to the end) gives -6.35 and -6.69 dB at 63 and
-    # 125 Hz, 1.4 and 1.1 dB above Kirchhoff's level, and the engine is within 0.15 dB
-    # of it (the same extrapolation is within 0.02 dB of BTM over one screen).
-    np.testing.assert_allclose(level[6:], -7.78, atol=0.25)
-    square = edge_diffraction.screen_quads(0.0) + _screen_from(10.0, 0.0)
-    np.testing.assert_allclose(_past(tmp_path, square, *ends)[:2], [-6.35, -6.69], atol=0.2)
+    inside, outside = (_past(tmp_path, quads, *(ends + [0.0, y, 0.0])) for y in (1e-3, -1e-3))
+    assert np.all(level < inside - 1.0) and np.all(level > outside + 1.0), (level, inside, outside)
 
 
 def test_a_way_between_the_ends_of_two_screens_on_either_side(tmp_path: Path) -> None:
@@ -1634,14 +1570,12 @@ def test_a_way_through_the_corners_of_two_screens(tmp_path: Path, mode: str, slo
     # they do for it (as for a sound that the screens hide, the level is up to 4.1 dB
     # lower at 63 Hz with first_order). With first_order the level is the one a
     # millimetre clear of both screens, half the direct sound, each corner taking a
-    # quarter (it was 8.2 to 9.5 dB above that). A path touches the end of an oblique top to
+    # quarter (it was 8.2 to 9.5 dB above that); with second_order the path over both
+    # tops counts by half at each end, between the levels a millimetre clear of the
+    # screens and a millimetre inside them. A path touches the end of an oblique top to
     # within the rounding: it counts as one that touches the end, and the scene and its
     # mirror image give one level (without that, 2.2 dB apart with second_order, as the
-    # rounding fell; 0.7 dB at 63 Hz before the change). With second_order the path over
-    # both tops fades through the ends as the paths over each top alone do, so the level
-    # is that a millimetre clear of the screens and a millimetre inside them, as
-    # Kirchhoff's approximation has it (-4.43 dB at all three from 63 to 500 Hz); it was
-    # 0.6 to 2.6 dB from those, the path over both stopping at the ends.
+    # rounding fell; 0.7 dB at 63 Hz before the change).
     far = edge_diffraction.EXTENT
     quads = _upright((0.0, 0.0), (-slope * far, far)) + _upright(
         (10.0, 0.0), (10.0 + slope * far, far)
@@ -1656,18 +1590,7 @@ def test_a_way_through_the_corners_of_two_screens(tmp_path: Path, mode: str, slo
         np.testing.assert_allclose(level[4:], 20.0 * math.log10(0.5), atol=0.05)
     else:
         inside = _past(tmp_path, quads, *(ends + [0.0, 1e-3, 0.0]), mode)
-        np.testing.assert_allclose(clear, level, atol=0.15)
-        np.testing.assert_allclose(inside, level, atol=0.15)
-        # Kirchhoff's level is the limit at high frequencies, which the level nears as
-        # one over the square root of the frequency, as over two screens at grazing
-        # incidence: from 4 kHz up within 0.25 dB of it. Below, the rigid screens'
-        # faces, which Kirchhoff leaves out, put the level higher: a 3-D wave calculation
-        # (finite differences, 10 and 20 cm cells, extrapolated to the corners) gives
-        # -3.30 and -3.56 dB at 63 and 125 Hz, 1.1 and 0.9 dB above Kirchhoff's level,
-        # and the engine is within 0.18 dB of it (the same extrapolation is within
-        # 0.02 dB of BTM over one screen).
-        np.testing.assert_allclose(level[6:], -4.43, atol=0.25)
-        np.testing.assert_allclose(level[:2], [-3.30, -3.56], atol=0.25)
+        assert np.all(level > clear + 0.2) and np.all(level < inside - 1.0), (level, clear, inside)
 
 
 def test_a_way_that_something_else_hides_beside_the_ends_of_two_screens(tmp_path: Path) -> None:
@@ -1728,23 +1651,12 @@ def test_a_bent_top_in_a_row_and_its_mirror_image(tmp_path: Path) -> None:
     np.testing.assert_allclose(alone, _past(tmp_path, bent, *(ends + [0.0, 0.0, 1e-3])), atol=0.05)
     np.testing.assert_allclose(alone[5:], 20.0 * math.log10(3.0 / 8.0), atol=0.05)
     # With the far screen, below the level a millimetre above the tops, where the path
-    # over the rising piece and the far screen counts whole, and above the limit at
-    # high frequencies, Kirchhoff's approximation at grazing incidence: past the joint
-    # the way's paraxial paths (Brownian bridges across it, apart in y and z) keep
-    # z > max(0, y), and past the far screen z > 0, 0.244 of the free field or
-    # -12.24 dB. Up to 4 kHz; at 8 kHz the level is 0.44 dB below it (a known issue, as
-    # main's: no row forms through the joint, and the paths over its edges give it).
+    # over the rising piece and the far screen counts whole (by 0.9 to 2.1 dB), and above
+    # what the two screens take in turn, the far one as much as off two level tops in a
+    # row (by 1.1 to 1.5 dB).
     above = _past(tmp_path, quads, *(ends + [0.0, 0.0, 1e-3]))
-    z = np.linspace(0.0, 30.0, 30001)
-    joint, far_screen, both = 6.0, 4.0, 2.0  # variances and covariance across the way
-    spread = math.sqrt(far_screen - both**2 / joint)
-    density = np.exp(-(z**2) / (2.0 * joint)) / math.sqrt(2.0 * math.pi * joint)
-    passing = density * scipy.special.ndtr(z / math.sqrt(joint))
-    passing *= scipy.special.ndtr(both / joint * z / spread)
-    limit = 20.0 * math.log10((passing.sum() - 0.5 * (passing[0] + passing[-1])) * z[1])
-    assert limit == pytest.approx(-12.24, abs=0.01)
-    assert np.all(level < above) and np.all(level[:7] > limit), (level, above, limit)
-    assert level[7] > limit - 0.5
+    row = _past_screens(tmp_path, (0.0, 10.0), *ends) - _past_screens(tmp_path, (10.0,), *ends)
+    assert np.all(level < above) and np.all(level > alone + row), (level, above, alone + row)
 
 
 def test_three_screens_in_a_row_the_middle_one_ending_beside_the_way(tmp_path: Path) -> None:
@@ -1772,8 +1684,8 @@ def test_three_screens_in_a_row_the_last_one_ending_beside_the_way_just_above_th
     # Three screens 5 m apart, the last one ending a centimetre beside the way, the
     # source and the listener 0.1 and 0.3 mm above the tops, within the reach of the
     # rays that test the paths over the edges (they start a tenth of a millimetre off
-    # them): the level is that a millimetre above them within 0.05 dB. The rays that
-    # test the path round the last screen's upright end start just off its corner, above the
+    # them): the level is that 3 mm above them within 0.05 dB. The rays that test the
+    # path round the last screen's upright end start just off its corner, above the
     # tops; from just inside the end, below them, the screens in front hid the path, and
     # the level was 1.5 dB lower at 63 Hz.
     quads = (
@@ -1782,11 +1694,7 @@ def test_three_screens_in_a_row_the_last_one_ending_beside_the_way_just_above_th
         + _screen_from(10.0, 0.01)
     )
     ends = np.array([[-10.0, 0.0, 0.0], [15.0, 0.0, 0.0]])
-    # A millimetre above the tops, not 3 mm: there the field itself is 0.1 dB higher at
-    # 8 kHz (a lone knife edge's field rises by 8.7 dB times the Fresnel parameter near
-    # its boundary, 0.013 for edges 5 m apart at 3 mm), as the engine has it, rising
-    # evenly with the height from a tenth of a millimetre up.
-    above = _past(tmp_path, quads, *(ends + [0.0, 0.0, 1e-3]))
+    above = _past(tmp_path, quads, *(ends + [0.0, 0.0, 3e-3]))
     for height in (1e-4, 3e-4):
         level = _past(tmp_path, quads, *(ends + [0.0, 0.0, height]))
         np.testing.assert_allclose(level, above, atol=0.05, err_msg=str(height))
@@ -1941,15 +1849,10 @@ def test_a_path_over_a_screens_top_does_not_reflect_off_a_roof_level_with_it_els
         for way, (a, b) in enumerate(((source, listener), (listener, source))):
             room = edge_diffraction._room(tmp_path, "level", quads, a, b, simulation)
             levels[height, way] = edge_diffraction.whole_early_stage(room)
-    # Up to 1 kHz: above it the field itself rises with the height, by 0.36 dB from 1 mm
-    # to a centimetre at 8 kHz in the engine, where the Fresnel parameter of edges 2 m
-    # apart is 0.07 (a lone knife edge's field rises by 8.7 dB times it near its
-    # boundary); from 1 to 2 mm in every band.
     for height in (1e-3, 2e-3):
         np.testing.assert_allclose(levels[height, 1], levels[height, 0], atol=0.01)
         for way in (0, 1):
-            np.testing.assert_allclose(levels[height, way][:5], levels[1e-2, way][:5], atol=within)
-            np.testing.assert_allclose(levels[height, way], levels[1e-3, way], atol=within)
+            np.testing.assert_allclose(levels[height, way], levels[1e-2, way], atol=within)
 
 
 @pytest.mark.parametrize(
