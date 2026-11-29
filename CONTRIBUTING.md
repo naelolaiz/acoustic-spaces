@@ -54,7 +54,9 @@ log), and a job that failed in a step that only fetches system packages.
 
 On the Intel Mac a pull request runs the tests with Python 3.10 only: five macOS jobs
 run at a time, and those are the slowest. The tests with Python 3.14, the editor's tests
-and the wheels there run on main and on tags.
+and the wheels there run on main and on tags. There and on Windows the tests run in two
+parts side by side, a job each, as under the sanitizers (`parts` in the test job's
+`include`).
 
 Text the editor or the command line shows is marked for translation and goes into the
 catalogs with `python tools/catalog.py update`, translated; `check` fails otherwise. See
