@@ -12,8 +12,10 @@ default; cost grows with `rays`, not with the number of surfaces) or from every
 sequence of planes (`method: image_sources`; complete, but grows as planes to the
 power of the order). With edge diffraction the rays' first reflections come with the
 faces of every diffracting edge that the source stands in front of, in its sight or
-not: a ray misses a face the source sees nearly edge-on, and a reflection that an
-obstacle cuts off still fades at the obstacle's edges. Every candidate is then traced back from the listener, so the
+not, and outdoors those of walls with the ground's copies (a bounce off the ground
+before or after): a ray misses a face the source sees nearly edge-on, and its ground
+copy too, and a reflection that an obstacle cuts off still fades at the obstacle's
+edges. Every candidate is then traced back from the listener, so the
 paths found are exact either way, including paths that reflect exactly on an edge
 or in a corner: a face reflects as far as its edges, to within a billionth of the
 model's diagonal. Faces that face one way with planes less than 0.01 mm and 0.0006
@@ -368,15 +370,15 @@ across the edge, goes on as its image there. Past the corner of a thin
 screen, square or not, and beside the bend of a screen's top, the level is within
 0.2 dB of the exact solution and steps as it does, where it stepped by up to 2.8 dB
 past a square corner, 3.0 dB past one of 45° and 16.6 dB beside a bend (see the
-[validation report](validation.md#edge-diffraction-against-the-exact-solution)). The
-edges of solid wedges still stop at their ends: near a block's corners, where three
-meet, the level steps by up to 6.2 dB at 63 Hz and is up to 3.9 dB from the exact
-solution, most of it from the fade's term of a reflection off the top missed past its
-far edge, which stops at the corner (the edge diffraction alone steps by up to 2.4 dB
-there). Checked on the edge diffraction alone 0.3 m up, sharing the fade between the
-three edges as halves of a Fresnel zone put the level up to 1.25 dB above the exact
-solution before the corner, where stopping is within 0.36 dB. Paths over two edges
-(`second_order`) still stop at the ends.
+[validation report](validation.md#edge-diffraction-against-the-exact-solution)). A
+solid's edges fade so at their free ends too, and at a block's corner, where three of
+them meet, each gives half of a term on its boundary through the corner: past the
+corners of solid prisms (a block, corners of 135° and 45°, a thick barrier's end and
+buildings on a hard ground) the level is within 0.34 dB of the exact solution (save at
+8 kHz round the thick end, where its sampling aliases), its steps the exact solution's
+within 0.08 dB, where near a block's corner it stepped by up to 6.2 dB at 63 Hz and was
+up to 3.9 dB off. Paths over two edges (`second_order`) still
+stop at the ends, a path exactly at a thin screen's end counting by half.
 
 Behind a thick wall or barrier, whose two corners share its top, no edge sees both the
 source and the listener: `first_order` finds nothing there, or only a way round one
@@ -476,7 +478,7 @@ with the direct sound found over its top, the level would step by up to 3.4 dB a
 [validation report](validation.md#edge-diffraction-against-the-exact-solution)). Steps
 are left where a term still stops at the end of its edge, as the fade's terms of
 reflections that the edge diffraction has no path for do: driving the `street`
-example's car past the barrier 1 cm at a time, up to 1.11 dB in one band and
+example's car past the barrier 1 cm at a time, up to 1.13 dB in one band and
 0.57 dB(A). And indoors, where paths add in energy from 250 Hz up, the sound bent round
 edges is kept as waves
 (`engine.clusters` in the [API reference](api.md#edge-diffraction)): a term continues

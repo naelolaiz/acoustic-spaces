@@ -710,11 +710,10 @@ is an arc of a circle, so its travel time and its length are exact.
   its change of level over the band. Above those bands each eigenray takes a copy of
   them of its kind, times its pressure over the straight path's and the share of the
   edge it gets at its own height there over its straight partner's, at each frequency
-  (which goes to 0 as it rises past a barrier's top; at a building's corner, whose edge
-  goes on into the roof's, it stays whole, and the copies stop where the paths round
-  the corner do, at the roof's height, as in still air; where none of its kind goes
-  round the end, one that passes the end below the top takes the other kind's), as
-  much later or sooner. So at an
+  (which goes to 0 as it rises past a barrier's top or a building's roof, where the
+  paths round the edge fade out as in still air, those above the top keeping their
+  straight legs; where none of its kind goes round the end, one that passes the end
+  below the top takes the other kind's), as much later or sooner. So at an
   end's shadow boundary they jump by the weather's field, as the direct sound does,
   and beside a building they take the open ground's effect with the direct sound
   (within 0.45 dB from 63 to 500 Hz 3 m beside a wall 60 m away in the `windy` preset,

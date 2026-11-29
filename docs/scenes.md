@@ -332,8 +332,8 @@ edges (`not_counted`), each with the largest difference of the level from the ex
 solution that [Validation](validation.md#edge-diffraction-against-the-exact-solution)
 finds in each band, as the band adds its paths in pressure or in energy: over one edge,
 over two (`second_order`), a path reflected on both sides of an edge left out
-(`one_side`), and where a path reaches an edge's end (a solid block's corners; a thin
-screen's edges fade out past their ends). Where the [solver for whole
+(`one_side`), and where a path reaches an edge's end (at the corners of thin screens
+and of solid prisms, whose edges fade out past their ends). Where the [solver for whole
 rows](outdoor.md#sound-over-rows-of-barriers-and-buildings) carries a row's sound, its
 own largest difference from the [wave
 calculation](validation.md#rows-of-roofs-and-barriers-against-a-wave-calculation) is

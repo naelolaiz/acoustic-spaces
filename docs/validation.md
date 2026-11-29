@@ -1522,38 +1522,45 @@ integral's share of its terms, the level 0.1 m from the bend was up to 5.3 dB to
 across the boundary with the bend away from the source, stepping by 5.4 dB, and up to
 16.4 dB too low with it towards the source, stepping by 16.6 dB.
 
-Only a thin screen's edges fade so. At the corners of a solid block, where three
-right-angled edges meet, the terms still stop at the ends. The block runs from x = 0 to
-2 m and y = -10 to 0 m, with its top at z = 0, open underneath and reaching far down.
-The source is at (1, 3, 1), and the listener walks from (4, -8, h) to (4, 2, h), 5 cm at
-a time, at h = 0.3 and 1.8 m, past where the paths over the block's edges reach its
-corners. BTM is taken over each of its edges, from end to end, with the geometric paths:
+A solid's edges fade at their free ends too, each term its own part of the edge as for
+a thin screen, and at a corner where three of them meet (a box's) each edge gives half
+of a term on its boundary through the corner. At the corners of solid prisms the
+listener walks past where the paths over the edges reach their ends, 5 cm at a time
+(10 cm and 1 m on the two last walks), the engine adding every band in pressure
+(`direct` in a free field, `first_order` over a rigid ground), against BTM over each
+edge from end to end with the geometric paths, the sound diffracted from one edge to
+another left out, averaged over 96 frequencies in each band. The block runs from x = 0
+to 2 m and y = -10 to 0 m, with its top at z = 0, open underneath and reaching far
+down; the source is at (1, 3, 1) (at (1, 3, -1) and (1, 3, -0.3) under the top's plane),
+and the listener walks from (4, -8) to (4, 2) at the heights named, or from (2.5, -7,
+0.5) to (7, 3, 0.5) diagonally past the corner. The others: the block with its corner
+at (2, 0) cut off into two of 135°, a triangle with a corner of 45°, a barrier 0.5 m
+thick round its end, and buildings 3 and 9 m high and a house 7 m high on the ground
+(`validation/edge_diffraction.py`):
 
-| a block's corners, `direct` (dB) | 63 | 125 | 250 | 500 | 1000 | 2000 | 4000 | 8000 |
+| the corners of solid prisms, largest difference from BTM (dB) | 63 | 125 | 250 | 500 | 1000 | 2000 | 4000 | 8000 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 0.3 m up: largest step, engine | 6.18 | 4.45 | 1.92 | 0.97 | 2.54 | 1.04 | 0.26 | 0.25 |
-| largest step, BTM | 0.11 | 0.03 | 0.03 | 0.04 | 0.04 | 0.05 | 0.04 | 0.03 |
-| largest difference from BTM | 3.88 | 2.95 | 1.62 | 0.77 | 1.44 | 0.59 | 0.27 | 0.16 |
-| 1.8 m up: largest step, engine | 4.50 | 2.31 | 1.22 | 2.88 | 1.06 | 0.99 | 0.62 | 0.52 |
-| largest step, BTM | 0.04 | 0.03 | 0.04 | 0.04 | 0.04 | 0.04 | 0.05 | 0.11 |
-| largest difference from BTM | 2.53 | 1.45 | 1.36 | 1.89 | 0.95 | 0.89 | 0.58 | 0.50 |
+| a block, 0.3 m over its top | 0.14 | 0.08 | 0.07 | 0.02 | 0.03 | 0.01 | 0.01 | 0.01 |
+| a block, 1.8 m over its top | 0.24 | 0.05 | 0.02 | 0.02 | 0.01 | 0.01 | 0.01 | 0.01 |
+| a block, both 1 m under its top | 0.12 | 0.12 | 0.05 | 0.03 | 0.01 | 0.01 | 0.00 | 0.00 |
+| a block, both just under its top | 0.09 | 0.10 | 0.03 | 0.01 | 0.00 | 0.01 | 0.00 | 0.00 |
+| a block, diagonally past its corner | 0.15 | 0.11 | 0.05 | 0.05 | 0.04 | 0.01 | 0.01 | 0.00 |
+| corners of 135° | 0.18 | 0.21 | 0.05 | 0.08 | 0.04 | 0.01 | 0.01 | 0.01 |
+| a corner of 45°, over the top | 0.28 | 0.18 | 0.09 | 0.19 | 0.07 | 0.04 | 0.03 | 0.01 |
+| a corner of 45°, under the top | 0.11 | 0.12 | 0.10 | 0.04 | 0.05 | 0.04 | 0.03 | 0.04 |
+| round a 0.5 m thick barrier's end | 0.11 | 0.05 | 0.06 | 0.02 | 0.02 | 0.01 | 0.01 | 2.00 |
+| a 3 m building on a hard ground, 1.5 m up (`first_order`) | 0.09 | 0.04 | 0.04 | 0.04 | 0.03 | 0.01 | 0.01 | 0.03 |
+| the same, 3.5 m up over the roof (`first_order`) | 0.34 | 0.13 | 0.10 | 0.04 | 0.03 | 0.01 | 0.01 | 0.08 |
+| a 9 m building, above its roof (`first_order`) | 0.08 | 0.28 | 0.01 | 0.01 | 0.01 | 0.04 | 0.05 | 0.03 |
+| along a 7 m house's front, 7.5 m away (`first_order`) | 0.08 | 0.12 | 0.07 | 0.04 | 0.03 | 0.03 | 0.09 | 0.19 |
 
-The top's edge nearest the source (y = 0) has a term of the reflection off the top on
-the lit side of its boundary, where that reflection is missed, its point past the top's
-far edge (x = 2 m): the edge diffraction leaves such a term out, and the terms that make
-paths fade at edges take it. It should fade towards the corner where the two edges
-meet, and it does not: up to where its point on the edge reaches that corner
-(y = -6.32 m 0.3 m up, -6.06 m 1.8 m up) it puts the level 3.0 to 3.9 dB (1.8 m up 2.1
-to 2.5 dB) below BTM at 63 Hz, where the edge diffraction alone is within 0.8 dB
-(1.1 dB) of it, and there it stops: the largest steps, but for 2 and 4 kHz 1.8 m up, at
-y = -5.7 m, where the path over the top's far edge reaches that edge's end at y = 0 and
-the edge diffraction's own term stops. Past that point the level is the edge
-diffraction's, up to 2.3 dB (1.8 m up 2.0 dB) above BTM. In a one-off check on the edge
-diffraction alone, sharing the fade between the three edges at each corner as halves of
-a Fresnel zone halved its largest steps 0.3 m up (from 2.25 to 1.17 dB at 63 Hz), but
-put the level up to 1.25 dB above BTM at 63 and 125 Hz from y = -4 to 0 m, where
-stopping is within 0.36 dB.
-A model of such corners is an open item on the [roadmap](roadmap.md).
+The steps are BTM's within 0.08 dB in every band of every walk (the largest, 0.13 dB at
+63 Hz past the corners of 135°, against BTM's 0.05 dB), leaving out those where an edge
+comes into or goes out of sight of the listener, where first-order BTM steps itself.
+Round the thick barrier's end at 8 kHz BTM is no reference: its 96 frequencies, 59 Hz
+apart there, turn the phase between the direct sound and the reflection off the end's
+face, 5.8 m longer, by a whole turn each, and its level jumps by 0.7 to 3.1 dB from
+one point to the next where the engine's is smooth.
 
 The early stage of a hall 30 x 20 x 10 m with four alcoves along each long wall
 (16 vertical edges), with the source and the listener in alcoves out of each other's
@@ -1723,9 +1730,9 @@ place (x = -35 m; 0.37 dB(A) rms over the pass), the pavement's and the balcony'
 and 0.17 dB apart on the balcony.
 
 On the pavement, the balcony and `balcony_2m` the early level changes by at most 0.15,
-0.14 and 0.11 dB(A) from one 10 cm to the next, and in the garden by at most 1.40 dB(A),
+0.14 and 0.11 dB(A) from one 10 cm to the next, and in the garden by at most 1.39 dB(A),
 where 1 kHz swings by 2.5 dB at x = 28.8 m and does so smoothly 1 cm apart; without the
-fade the garden's level steps by up to 12.2 dB(A) from one 10 cm to the next. The steps
+fade the garden's level steps by up to 11.0 dB(A) from one 10 cm to the next. The steps
 left that stand out by more than 0.1 dB in some band 1 cm apart, but at 8 kHz, where a
 centimetre is a quarter of a wavelength and the level swings by up to 0.72 dB from one
 to the next (four more at 4 kHz in the garden, at x = 19.40, 28.69, 28.72 and 28.88 m,
@@ -1735,41 +1742,38 @@ it stands out in dB(A) and in the same band without the fade (`validation/walks.
 
 | car at x (m) | listener | stands out (dB) | in | dB(A) | without the fade (dB) |
 |---:|---|---:|---|---:|---:|
-| -41.39 | garden | 1.12 | 1 kHz | 0.52 | 0.00 |
+| -41.39 | garden | 1.13 | 1 kHz | 0.52 | 0.00 |
 | -39.92 | balcony | 0.17 | 63 Hz | 0.01 | 0.00 |
-| -39.92 | garden | 0.51 | 63 Hz | 0.02 | 0.00 |
+| -39.92 | garden | 0.47 | 63 Hz | 0.02 | 0.00 |
 | -14.07 | garden | 0.82 | 125 Hz | 0.30 | 0.00 |
-| 9.99 | garden | 0.83 | 63 Hz | 0.03 | 0.97 |
-| 10.01 | balcony_2m | 0.10 | 125 Hz | 0.00 | 0.08 |
-| 10.02 | garden | 1.06 | 63 Hz | 0.10 | 0.96 |
-| 14.28 | balcony_2m | 0.16 | 125 Hz | 0.00 | 0.04 |
-| 15.98 | balcony_2m | 0.15 | 125 Hz | 0.00 | 0.03 |
-| 18.93 | balcony_2m | 0.17 | 125 Hz | 0.03 | 0.00 |
+| 9.99 | garden | 0.83 | 63 Hz | 0.03 | 0.88 |
+| 10.01 | balcony_2m | 0.11 | 125 Hz | 0.00 | 0.09 |
+| 10.02 | garden | 1.07 | 63 Hz | 0.07 | 0.94 |
+| 14.31 | balcony_2m | 0.14 | 125 Hz | 0.00 | 0.00 |
+| 18.93 | balcony_2m | 0.19 | 125 Hz | 0.03 | 0.00 |
 | 24.34 | pavement | 0.12 | 63 Hz | 0.00 | 0.00 |
 | 25.31 | balcony | 0.13 | 63 Hz | 0.00 | 0.00 |
-| 30.01 | garden | 1.30 | 63 Hz | 0.01 | 1.36 |
-| 37.20 | garden | 0.51 | 125 Hz | 0.02 | 0.00 |
-| 53.96 | pavement | 0.16 | 250 Hz | 0.01 | 0.05 |
-| 58.21 | pavement | 0.24 | 250 Hz | 0.00 | 0.00 |
-| 58.47 | pavement | 0.11 | 250 Hz | 0.00 | 0.00 |
-| 60.03 | balcony | 0.23 | 63 Hz | 0.06 | 0.00 |
-| 60.19 | balcony_2m | 0.30 | 63 Hz | 0.05 | 0.00 |
-| 60.70 | pavement | 0.25 | 250 Hz | 0.00 | 0.00 |
+| 30.01 | garden | 1.24 | 63 Hz | 0.01 | 1.41 |
+| 37.20 | garden | 0.53 | 125 Hz | 0.02 | 0.00 |
+| 58.21 | pavement | 0.25 | 250 Hz | 0.00 | 0.00 |
+| 58.47 | pavement | 0.12 | 250 Hz | 0.00 | 0.00 |
+| 60.03 | balcony | 0.26 | 63 Hz | 0.06 | 0.00 |
+| 60.19 | balcony_2m | 0.35 | 63 Hz | 0.05 | 0.00 |
+| 60.70 | pavement | 0.24 | 250 Hz | 0.00 | 0.00 |
 | 62.09 | balcony | 0.13 | 63 Hz | 0.00 | 0.00 |
-| 63.10 | pavement | 0.19 | 63 Hz | 0.00 | 0.00 |
+| 63.10 | pavement | 0.20 | 63 Hz | 0.00 | 0.00 |
 | 65.34 | balcony_2m | 0.19 | 500 Hz | 0.08 | 0.00 |
-| 66.62 | balcony | 0.19 | 63 Hz | 0.06 | 0.00 |
+| 66.62 | balcony | 0.18 | 63 Hz | 0.06 | 0.00 |
 
 The paths over the barrier's top and round its end at x = 44 m, the edge diffraction's
 own and the fade's terms of the same paths, fade out past the ends, as the barrier is a
 thin screen. The steps left are terms that still stop where the point they diffract at
 leaves the end of its edge (see [Known issues](#known-issues-of-the-edge-fade)), where
-traced (all but those at -39.92 m in the garden, 9.99 to 10.02, 14.28, 30.01, 53.96,
-58.21, 58.47 and 63.10 m): mostly the fade's
+traced (all but those at -39.92 m in the garden, 9.99 to 10.02, 14.31, 30.01, 58.21,
+58.47 and 63.10 m): mostly the fade's
 terms of second-order reflections that the barrier's top (x = 14 to 44 m), its end or a
 corner of the offices or the houses cuts off, which the edge diffraction (`first_order`)
-has no path for, and at 15.98 m the path over the houses' eaves, a solid wedge, at their
-end. The largest in dB(A), at -41.39 m, is the term of a reflection off the houses'
+has no path for. The largest in dB(A), at -41.39 m, is the term of a reflection off the houses'
 front and the offices' façade that reaches the top's end at x = 14 m; 2 cm before it,
 just outside the centimetres walked there, another of the fade's terms steps by
 0.57 dB(A) (a one-off check). The dips at 9.99 and 10.02 m are the next paragraph's.
@@ -1890,20 +1894,19 @@ theory gives +6.0 dB on both sides.
   gives back up to 2.6 times the whole plane's (the ripple of a field through an
   opening). Taking such a share for one edge's terms too is an open item on the
   [roadmap](roadmap.md).
-- **Corners of edges.** Over the edge of a thin screen (a barrier's top and ends, a
-  face's free edge) a path's term takes the part of its Fresnel zone that the edge
-  covers, as BTM's integral over a finite edge has it (at a free end, a corner or a
-  bend, each of its terms weighted for the term's boundary), so it fades
-  out past a free end (see [Edge diffraction against the exact solution](#edge-diffraction-against-the-exact-solution)).
+- **Corners of edges.** Over an edge with a free end (a barrier's top and ends, a
+  face's free edge, a block's edges at its corners) a path's term takes the part of its
+  Fresnel zone that the edge covers, as BTM's integral over a finite edge has it (at a
+  free end, a corner or a bend, each of its terms weighted for the term's boundary), so
+  it fades out past a free end (see [Edge diffraction against the exact solution](#edge-diffraction-against-the-exact-solution)).
   Elsewhere a term stops where the point it diffracts at leaves the end of its edge, as
   the UTD has no terms for the corners of edges, unless that end lies in a plane the path
   reflects off next to the event, where the edge goes on as its image in the plane (for a
   leg that stops a path, the image's term is found on the leg on the other side of the
-  reflection): at the edges of solid wedges, on paths over two edges (`second_order`) and
-  for the fade's terms of paths the edge diffraction does not have, such as second-order
-  reflections that an edge cuts off. Near a solid block's corners the level steps by up
-  to 6.2 dB at 63 Hz and is up to 3.9 dB from BTM (see above); along the street such
-  terms step by up to 1.11 dB in one band and 0.57 dB(A) (see above). A path over two
+  reflection): on paths over two edges (`second_order`) and for the fade's terms of
+  paths the edge diffraction does not have, such as second-order reflections that an
+  edge cuts off. Along the street such terms step by up to 1.13 dB in one band and
+  0.57 dB(A) (see above). A path over two
   edges stops likewise where it leaves the end of one of them, while the paths over
   each edge alone fade out past the end: just over the tops of two barriers in a row,
   the source and the listener both within a centimetre of the line of the tops, the
@@ -6439,12 +6442,15 @@ Results:
   their way: those shares, sampled every metre of each leg, come out 0.495 for the way
   round the end and 0.49 along the listener's line (0.5 exactly); sampled every
   millimetre, the step is 0.00 dB at 4 and 8 kHz. At a building's corner the paths
-  round its vertical edge stop where they would touch it above the roof, the edges of
-  a box's corner stopping as an endless edge would: past a building 6 m high (x 20 to
-  30 m, the source at the origin 1 m up) a listener at (60, 28) rising past that point
-  (15.808 m up) steps 1 mm by 1.3 to
-  3.0 dB in still air and by 0.7 to 2.6 dB in the `windy` preset downwind, where the
-  copies of those paths stop with them. 60 m downwind the level on the
+  round its vertical edge go on past the roof's corner, fading out there as the
+  edges of a box's corner do, and their copies in the weather with them: past a
+  building 6 m high (x 20 to 30 m, the source at the origin 1 m up) a listener at
+  (60, 28) rising past where the straight path round the corner touches the roof's
+  corner (15.8085 m up) steps 1 mm by at most 0.04 dB in still air. In the `windy`
+  preset downwind it steps there by up to 1.36 dB at 2 kHz and 0.84 dB at 250 Hz
+  (0.45 dB or less in the other bands): past the top the path through the air keeps
+  its straight legs, as a path round no edge, while its partner off the ground still
+  takes the weather's field. 60 m downwind the level on the
   boundary is the open ground's less 6.12 to 5.83 dB from 250 Hz to 8 kHz (half the
   field, 6.02 dB, for a half-plane; 6.47 to 5.74 dB in still air) and 1 m into the lit
   side within 0.31 dB of the half-plane's Fresnel factor from 1 to 8 kHz. 60 m upwind

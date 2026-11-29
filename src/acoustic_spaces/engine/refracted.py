@@ -317,6 +317,36 @@ class _Ends:
     roofs: list[tuple[np.ndarray, _Barrier]] = dataclasses.field(default_factory=list)
 
 
+def _turn_and_level(p_weather: np.ndarray, p_still: np.ndarray) -> tuple[np.ndarray, float]:
+    """The weather's turn of the field's phase at each frequency (the phase of
+    ``p_weather`` over ``p_still``, 1 where that ratio is 0) and its level over the band
+    (the ratio of their mean squares)."""
+    ratio = p_weather / p_still
+    size = np.abs(ratio)
+    turn = np.where(size > 0.0, ratio / np.where(size > 0.0, size, 1.0), 1.0)
+    level = np.mean(np.abs(p_weather) ** 2) / np.mean(np.abs(p_still) ** 2)
+    return turn, float(level)
+
+
+def _turned_alike(p_end, p_bare, p_weather, p_still) -> np.ndarray:
+    """The pressure ``p_end`` (M,) of paths round edges as the weather turns it, where
+    the shares of their edges near an end that fades make them unlike the straight
+    paths ``p_still`` (a corner's path off the ground touching its edge lower than the
+    path through the air, nearer the end): ``p_bare`` (the same paths without those
+    shares, :meth:`Refraction._bare`) is the field of the straight paths round an endless
+    edge, which falls where theirs does. The part of ``p_end`` alike with it (its
+    least-squares share over the band times ``p_bare``) turns by ``p_weather`` over
+    ``p_still`` at each frequency; the rest, which is there where the straight paths all
+    but cancel and their ratio would come out without bound, by the weather's turn of
+    the phase and its level over the band (:func:`_turn_and_level`). Without the shares
+    it is ``p_end`` times the ratio; in still air, ``p_end``."""
+    size = float(np.sum(np.abs(p_bare) ** 2))
+    alike = complex(np.sum(np.conj(p_bare) * p_end)) / size if size > 0.0 else 0.0
+    rest = p_end - alike * p_bare
+    turn, level = _turn_and_level(p_weather, p_still)
+    return alike * p_bare * (p_weather / p_still) + rest * turn * math.sqrt(level)
+
+
 class Refraction(Section):
     """Bends the early paths of the source at ``source`` in an outdoor scene's
     atmosphere (not still), running the parabolic equation on ``threads`` threads (0:
@@ -1023,7 +1053,7 @@ class Refraction(Section):
         :meth:`_edge_side` gives in line with an end or a corner), crosses no barrier or
         building, an object of the model file stands in the listener's straight line,
         the source or the listener stands inside a building (over its footprint, not
-        above its roof), the listener is nearer than
+        above its roof), or would along that way, the listener is nearer than
         the open ground's parabolic equation goes (``WAVE_MIN_RANGE``), stands on a
         barrier's line or a building's wall seen from above (``ON_OBSTACLE_M``), the
         paths have no order, or none lies in the plane."""
@@ -1039,6 +1069,11 @@ class Refraction(Section):
         own = self._above(layout.obstacles_along(self.source[:2], towards, edge))
         own = tuple(o for o in own if o[0] < reach)
         if not own or _at(own, reach):
+            return None
+        # Along a way that is not the listener's own (past an end, :meth:`_past_ends`),
+        # its place there can lie inside a building, under the roof: the march gives no
+        # sound there to scale by.
+        if any(near < reach < far and zr <= top + 1e-9 for near, far, top in own):
             return None
         ends = np.array([self.source, listener])
         for _, footprint, roof in self.layout.buildings:
@@ -1201,7 +1236,10 @@ class Refraction(Section):
         along_edge`), and reflecting off nothing but the ground: by edge and end, the
         paths and the request that changes them as the weather changes the sound behind
         the barrier just inside that end (:meth:`_barrier`, along the way from the source
-        to it), as the paths over the edge just inside it change."""
+        to it), as the paths over the edge just inside it change. Where that way puts
+        the listener inside a building (a top edge of a building's wall past its corner,
+        the listener in front of the wall) they keep their legs, as those just inside the
+        end do there."""
         edges = self._edge_set()
         laid = self._laid_edges()
         groups: dict[tuple, list[int]] = {}
@@ -1379,6 +1417,16 @@ class Refraction(Section):
             return None
         return tuple(out)
 
+    def _faded_edges(self):
+        """The edge set (:meth:`_edge_set`) with the ends' fades
+        (:func:`~acoustic_spaces.engine.diffraction.end_fades`)."""
+        from acoustic_spaces.engine.diffraction import end_fades
+
+        edges = self._edge_set()
+        if edges.fade is None or edges.corner is None or edges.closed is None:
+            edges.fade, edges.corner, edges.closed = end_fades(self.model, edges)
+        return edges
+
     def _elsewhere(self, paths: EarlyReflections, i: int, roofs: bool = False) -> bool:
         """Whether the path ``i`` of ``paths`` reflects off anything but the ground (with
         ``roofs``, but the ground and the buildings' roofs)."""
@@ -1510,7 +1558,9 @@ class Refraction(Section):
         there (in still air the paths round the edges make up for it)."""
         return bool(np.any(_unfolded(points, way.corners)[1] < way.tops))
 
-    def _edge_shares(self, way: _Way, ends, rows, shift: np.ndarray, straight: float):
+    def _edge_shares(
+        self, way: _Way, ends, rows, shift: np.ndarray, straight: float, own: bool = False
+    ):
         """(len(rows), bands, M) for each of the paths ``rows`` of ``ends`` round the
         edges of ``way``, at the early paths' frequencies: the share of each edge that
         the integral along it gives a path touching it ``shift`` (k,) m higher than the
@@ -1523,19 +1573,20 @@ class Refraction(Section):
         a few Fresnel zones inside an end both are 1; past a barrier's top the share goes
         to 0 continuously. An end that does not fade
         (:func:`~acoustic_spaces.engine.diffraction.end_fades`: the edge goes on there,
-        in another edge, at a box's corner or as its image in the ground) cuts nothing
-        off: a point moved past it counts as at it, so that the copies stop where the
-        paths round the edge stop, where those in still air do."""
-        from acoustic_spaces.engine.diffraction import _fade_reach, along_edge, end_fades
+        in another edge or as its image in the ground, or a face across it closes it)
+        cuts nothing off: a point moved past it counts as at it, so that the copies stop where the
+        paths round the edge stop, where those in still air do. With ``own``, also the
+        share each path's own point gives it, the product over all the way's edges, as a
+        second array (1 where no end that fades is within its reach)."""
+        from acoustic_spaces.engine.diffraction import _fade_reach, along_edge
 
-        edges = self._edge_set()
-        if edges.fade is None or edges.corner is None or edges.closed is None:
-            edges.fade, edges.corner, edges.closed = end_fades(self.model, edges)
+        edges = self._faded_edges()
         k = 2.0 * np.pi * self.frequencies / self.c  # (bands, M)
         k_min = float(k.min())
         out = np.ones((len(rows), *k.shape), dtype=complex)
+        mine = np.ones((len(rows), *k.shape), dtype=complex) if own else None
         for n, e in enumerate(way.edges):
-            if shift[n] == 0.0:
+            if shift[n] == 0.0 and not own:
                 continue
             direction = edges.direction[e]
             fade = edges.fade[e]
@@ -1571,9 +1622,44 @@ class Refraction(Section):
                     alone=fading,
                     boundary=boundary,
                 )[:, 0]  # (2, bands, M): the one wave's
+                if mine is not None:
+                    mine[m] *= share[0]
+                if shift[n] == 0.0:
+                    continue
                 held = share[0] != 0.0
                 out[m] *= np.divide(share[1], share[0], out=np.ones_like(share[1]), where=held)
-        return out
+        return out if mine is None else (out, mine)
+
+    def _bare(self, way: _Way, ends, still, kinds_end, kinds_still):
+        """The paths ``ends`` round the edges of ``way`` without the shares of the edges
+        that their own points give them where an end that fades is within their reach
+        (:meth:`_edge_shares`, each kind's against its straight partner of ``still``), as
+        the paths round an endless edge: their spectra divided by those shares (0 where a
+        share is). None where no path of ``ends`` is within reach of such an end."""
+        if ends.spectrum is None:
+            return None
+        count = ends.spectrum.shape[1]
+        zero = np.zeros(len(way.edges))
+        bare = None
+        for kind in np.unique(kinds_end):
+            rows = np.flatnonzero(kinds_end == kind)
+            partners = np.flatnonzero(kinds_still == kind)
+            if not len(partners):
+                partners = np.arange(len(still))
+            partner = int(partners[np.argmin(still.delay_s[partners])])
+            corners = np.asarray(still.points[partner], dtype=float)
+            straight = float(np.linalg.norm(np.diff(corners, axis=0), axis=1).sum())
+            own = self._edge_shares(way, ends, rows, zero, straight, own=True)[1][:, :count]
+            if np.all(own == 1.0):
+                continue
+            if bare is None:
+                bare = ends[np.arange(len(ends))]
+                bare.spectrum = np.array(bare.spectrum, dtype=complex)
+            held = own != 0.0
+            bare.spectrum[rows] = np.divide(
+                bare.spectrum[rows], own, out=np.zeros_like(own), where=held
+            )
+        return bare
 
     def _turned(self, ends, way: _Way, weather, collapsed, coherent: int) -> EarlyReflections:
         """The paths ``ends`` round the edges of ``way`` changed as the open ground's
@@ -1610,7 +1696,7 @@ class Refraction(Section):
         kinds_end, kinds_still = self._bounces(ends), self._bounces(still)
         kinds_weather = self._bounces(weather)
 
-        def copy(rows_end, rows_weather, rows_still, which, along, whole, shares=None):
+        def copy(rows_end, rows_weather, rows_still, which, along, whole, shares=None, bare=None):
             ref_end = int(rows_end[np.argmin(ends.delay_s[rows_end])])
             t_end = float(ends.delay_s[ref_end])
             t_weather = float(weather.delay_s[along])
@@ -1646,17 +1732,17 @@ class Refraction(Section):
                 p_still = self._pressure(still, rows_still, band, t_still)
                 if not np.all(np.abs(p_still) > 0.0):
                     p = p_end * math.sqrt(e_weather / e_still)
+                elif whole and bare is not None:
+                    p_bare = self._pressure(bare, rows_end, band, t_end)
+                    p = _turned_alike(p_end, p_bare, p_weather, p_still)
                 elif whole:
                     p = p_end * p_weather / p_still
                 else:
                     # The weather's turn of the field's phase at each frequency, its
                     # level the band's: where the straight paths all but cancel, their
                     # ratio would come out without bound.
-                    ratio = p_weather / p_still
-                    size = np.abs(ratio)
-                    turn = np.where(size > 0.0, ratio / np.where(size > 0.0, size, 1.0), 1.0)
-                    level = np.mean(np.abs(p_weather) ** 2) / np.mean(np.abs(p_still) ** 2)
-                    p = p_end * turn * math.sqrt(float(level))
+                    turn, level = _turn_and_level(p_weather, p_still)
+                    p = p_end * turn * math.sqrt(level)
                 gain = float(np.mean(np.abs(p) ** 2))
                 new.energy[0, band] = gain
                 if gain > 0.0:
@@ -1670,6 +1756,7 @@ class Refraction(Section):
             if len(heard):
                 carrier = int(heard[np.argmin(weather.delay_s[heard])])
                 whole = set(kinds_still.tolist()) <= set(kinds_end.tolist())
+                bare = self._bare(way, ends, still, kinds_end, kinds_still) if whole else None
                 one = copy(
                     np.arange(len(ends)),
                     everything,
@@ -1677,6 +1764,7 @@ class Refraction(Section):
                     collapsed,
                     carrier,
                     whole,
+                    bare=bare,
                 )
                 # Not whole, the weather's turn of the phase swings near the straight
                 # paths' cancellation by up to 118 degrees from one of the way's samples
@@ -1684,7 +1772,9 @@ class Refraction(Section):
                 # linearly loses up to 5.8 dB between them: there the early paths'
                 # frequencies alone, drawn in magnitude and phase.
                 fine = (
-                    self._turned_fine(ends, weather, carrier, collapsed, still) if whole else None
+                    self._turned_fine(ends, weather, carrier, collapsed, still, bare)
+                    if whole
+                    else None
                 )
                 if fine is not None:
                     one.fine, one.fine_delay = fine[0][None], np.array([fine[1]])
@@ -1726,7 +1816,7 @@ class Refraction(Section):
                 out.append(copy(rows_end, np.array([i]), rows_still, rest, i, True, shares))
         return EarlyReflections.concatenate(out, bands)
 
-    def _turned_fine(self, ends, weather, carrier: int, collapsed, still):
+    def _turned_fine(self, ends, weather, carrier: int, collapsed, still, bare=None):
         """The :attr:`~acoustic_spaces.engine.early.EarlyReflections.fine` samples (C, K)
         and their reference delay (s) of the one path that the paths ``ends`` round the
         edges become in the bands ``collapsed`` where they are of each kind the straight
@@ -1738,7 +1828,9 @@ class Refraction(Section):
         band where the straight paths cancel at one of the early paths' frequencies (its
         energy alone changes there). The times are those of :meth:`_turned`'s path: p_end
         from the earliest of ``ends``, p_still from the earliest of ``still``, F from the
-        carrier's own delay."""
+        carrier's own delay. With ``bare`` (:meth:`_bare`), F over p_still turns the part
+        of p_end alike with the paths without their edges' shares, and the rest takes
+        F's turn of the phase and its level over the band (:func:`_turned_alike`)."""
         if weather.fine is None or not np.isfinite(weather.fine[carrier].real).any():
             return None
         carried = weather.fine[carrier]
@@ -1756,7 +1848,11 @@ class Refraction(Section):
             p_still = self._pressure_at(still, rows_still, f, t_still)
             if np.all(np.abs(p_still) > 0.0):
                 p_end = self._pressure_at(ends, rows_end, f, t_end)
-                out[band, has] = p_end * carried[band][has] / p_still
+                if bare is None:
+                    out[band, has] = p_end * carried[band][has] / p_still
+                else:
+                    p_bare = self._pressure_at(bare, rows_end, f, t_end)
+                    out[band, has] = _turned_alike(p_end, p_bare, carried[band][has], p_still)
         if not np.isfinite(out.real).any():
             return None
         return out, reference_delay(out, self.bands)

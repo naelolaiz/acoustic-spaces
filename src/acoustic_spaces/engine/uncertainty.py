@@ -261,13 +261,14 @@ EDGE_ERRORS_DB = {
         "pressure": (9.85, 6.96, 3.83, 5.66, 5.54, 5.18, 5.08, 5.40),
         "energy": (1.86, 1.26, 0.74, 0.44, 0.30, 0.29, 0.23, 0.13),
     },
-    # Where a path's point on an edge reaches the edge's end, with direct: a thin
-    # screen's edges fade out past their free ends, within 0.10 dB of BTM at a screen's
-    # right-angled corner and 0.17 dB at corners of 45 to 170 degrees, but the edges of a
-    # solid block stop at its corners, as the UTD has no terms for the corners of edges.
-    # Measured as a simulation has it, with the terms that make paths fade at edges.
+    # Where a path's point on an edge reaches the edge's end: every edge fades out past
+    # its free ends, at the corners of thin screens of 45 to 170 degrees (direct) and of
+    # solid prisms, a block's, corners of 135 and 45 degrees, a thick barrier's end
+    # (direct) and buildings on a hard ground (first_order). Measured as a simulation has
+    # it, with the terms that make paths fade at edges; at 8 kHz not the thick end's
+    # 2.00 dB, which is the exact level's own error.
     "corners of edges": {
-        "pressure": (3.88, 2.95, 1.62, 1.89, 1.44, 0.89, 0.58, 0.50),
+        "pressure": (0.34, 0.28, 0.10, 0.19, 0.07, 0.12, 0.10, 0.19),
         "energy": (_NOT,) * 8,
     },
     # The solver for whole rows, where a response has its path: against a wave

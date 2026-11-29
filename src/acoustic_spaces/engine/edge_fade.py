@@ -102,11 +102,12 @@ cancel). A product of terms is split alike, term by term, and so are the events 
 path gets past before a term: the part of their terms in an event's diffracted wave,
 times what continues the path at its other events, is part of that wave. A term stops
 where the point it diffracts at leaves the end of its edge (the UTD has no terms for
-the corners of edges), so the level can still step there (near a solid block's corner,
-where the term of a reflection off its top stops with the edge diffraction's terms, by
-up to 6.2 dB at 63 Hz: docs/validation.md); where that end lies
-in a plane the path reflects off next to the event, the edge goes on as its image in
-the plane, and the leg on one side of the reflection or the other takes the term. Where
+the corners of edges); near an end that fades, the edge diffraction's own term, which
+fades out past the end, counts in its place whether the path is found or not, so the
+level steps there only for the terms the edge diffraction does not have
+(docs/validation.md, Corners of edges). Where that end lies in a plane the path reflects
+off next to the event, the edge goes on as its image in the plane, and the leg on one
+side of the reflection or the other takes the term. Where
 such a leg stops a path and the edge belongs to the obstacle that stops it (its own
 face, or one joined to it by no inside corner, as the far part of a bent or curved
 barrier or another wall of a building), the term of the edge's image, found on the leg
@@ -2019,10 +2020,14 @@ class EdgeFade:
             max_delay_s,
         )
         # Where the path over the edge reaches the end of it that lies in a plane the
-        # path may reflect off next to the event, that is where the edge meets its image
-        # in the plane: the path over either counts, and _pressure gives it to one leg.
+        # path may reflect off next to the event, and a face of the plane closes that
+        # end (end_fades), that is where the edge meets its image in the plane: the path
+        # over either counts, and _pressure gives it to one leg. A face that meets the
+        # end from behind (a box's top at the top of its upright edge) does not close it:
+        # the edge's terms fade there, and the face's own edges have its reflection.
         end = ~reach & (np.abs(t_k - edges.length[edge]) <= self.tolerance)
         end &= (r1 + r2) / d.speed_of_sound <= max_delay_s
+        end &= d.closed[edge, 1]
         rows = np.flatnonzero(end)
         if len(rows):
             ends = table["ends"][slot[rows]].reshape(len(rows), -1)
