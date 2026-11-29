@@ -1,8 +1,9 @@
 """The tool that runs again the CI jobs the machines failed (tools/ci_rerun.py, called by
 .github/workflows/rerun.yml), on jobs shaped as GitHub's API listed real ones of this
 project in November 2026, and the workflow files it goes with; and the parts CI runs the
-tests under the sanitizers in."""
+tests in under the sanitizers, on Windows and on the Intel Mac."""
 
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -390,22 +391,55 @@ def test_the_sanitizer_jobs_run_every_part_of_the_tests() -> None:
     assert test["run"].endswith(" --shard ${{ matrix.part }}/${{ strategy.job-total }}")
 
 
-def test_the_windows_test_jobs_run_every_part_of_the_tests() -> None:
-    """Windows runs the tests in parts, one job each, numbered from 1, each running its
-    part of as many as there are; every other system runs them whole, in one job."""
+def _jobs(matrix: dict) -> list[dict]:
+    """The jobs GitHub makes of a job's matrix outside a pull request: every combination of
+    its lists, less those an entry of `exclude` matches, and then each entry of `include`
+    added to every combination whose values it does not change (a job of its own where it
+    would change every one). An entry whose value is an expression names nothing but on a
+    pull request."""
+    keys = [key for key in matrix if key not in ("exclude", "include")]
+    jobs = [
+        dict(zip(keys, values, strict=True))
+        for values in itertools.product(*(matrix[k] for k in keys))
+    ]
+
+    def matches(entry: dict, job: dict) -> bool:
+        return all(job.get(key) == value for key, value in entry.items() if key in keys)
+
+    for entry in matrix.get("exclude", []):
+        if not any(str(value).startswith("${{") for value in entry.values()):
+            jobs = [job for job in jobs if not matches(entry, job)]
+    for entry in matrix.get("include", []):
+        fitting = [job for job in jobs if matches(entry, job)]
+        for job in fitting:
+            job.update(entry)
+        if not fitting:
+            jobs.append(dict(entry))
+    return jobs
+
+
+def test_the_test_jobs_run_every_part_of_the_tests() -> None:
+    """A system the test job's `include` gives a number of `parts` runs the tests in that
+    many parts, one job for each, numbered from 1, each running its part of as many as
+    there are: a part left out or run twice would be a test CI never runs there. Every
+    other system runs them whole, in one job."""
     if not WORKFLOWS.exists():
         pytest.skip("the workflows are in the source checkout only")
     ci = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
     job = ci["jobs"]["test"]
     matrix = job["strategy"]["matrix"]
-    parts = matrix["part"]
-    assert parts == list(range(1, len(parts) + 1)) and len(parts) > 1
-    left_out = [entry for entry in matrix["exclude"] if "part" in entry]
-    others = [os for os in matrix["os"] if os != "windows-latest"]
-    assert sorted((e["os"], e["part"]) for e in left_out) == sorted(
-        (os, part) for os in others for part in parts[1:]
-    )
-    shard = f"format('--shard {{0}}/{len(parts)}', matrix.part)"
-    assert f"format(', part {{0}} of {len(parts)}', matrix.part)" in job["name"]
+    assert matrix["part"] == list(range(1, len(matrix["part"]) + 1))
+    for entry in matrix["include"]:
+        # Only a system and its number of parts: it adds `parts` to that system's jobs.
+        assert set(entry) == {"os", "parts"} and entry["os"] in matrix["os"]
+        assert 1 < entry["parts"] <= len(matrix["part"])
+    jobs = _jobs(matrix)
+    for os in matrix["os"]:
+        for python in matrix["python"]:
+            these = [j for j in jobs if (j["os"], j["python"]) == (os, python)]
+            parts = {j.get("parts", 1) for j in these}
+            assert len(parts) == 1
+            assert sorted(j["part"] for j in these) == list(range(1, parts.pop() + 1))
+    assert "matrix.parts && format(', part {0} of {1}', matrix.part, matrix.parts)" in job["name"]
     (test,) = [step for step in job["steps"] if step.get("name") == "Test"]
-    assert f"matrix.os == 'windows-latest' && {shard}" in test["run"]
+    assert "matrix.parts && format('--shard {0}/{1}', matrix.part, matrix.parts)" in test["run"]

@@ -406,6 +406,9 @@
   each (`pytest --shard K/N` runs the K-th of N), a part in 26 to 40 minutes in the
   first four runs, with a limit of 120: in one job they ran out of the step's 150
   minutes on slower runners, with none failed.
+- Changed: CI runs the tests on Windows and on the Intel Mac in two parts side by side,
+  a job each, as under the sanitizers: in one job they took up to 112 of the Test step's
+  120 minutes on Windows and 117 on the Intel Mac, and ran out of them on slower runners.
 
 ## 4.3.0
 

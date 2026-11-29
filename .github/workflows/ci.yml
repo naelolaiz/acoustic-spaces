@@ -45,8 +45,8 @@ jobs:
 
   test:
     name: >-
-      Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ matrix.os == 'windows-latest'
-      && format(', part {0} of 2', matrix.part) || '' }})
+      Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ matrix.parts
+      && format(', part {0} of {1}', matrix.part, matrix.parts) || '' }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -54,22 +54,28 @@ jobs:
         # macos-latest is Apple silicon; macos-26-intel is an Intel Mac (see the wheels job).
         os: [ubuntu-24.04, macos-latest, macos-26-intel, windows-latest]
         python: ["3.10", "3.14"]
-        # Windows runs the tests in two parts side by side, one job each (the option
-        # --shard of tests/conftest.py, as the sanitizer jobs run them): with all of them
-        # one job took 112 minutes of the Test step's 120 on main in late November 2026,
-        # and a pull request's ran out of them. The other systems run them whole.
+        # Windows and the Intel Mac run the tests in parts side by side, one job each (the
+        # option --shard of tests/conftest.py, as the sanitizer jobs run them), as many as
+        # `parts` below gives each: with all of them in one job, Windows took 112 minutes
+        # of the Test step's 120 on main in late November 2026 and the Intel Mac 108 to 117
+        # in pull requests, and both ran out of them. The other systems run them whole.
         part: [1, 2]
         # Five macOS jobs run at a time for the whole account, and those on the Intel Mac
         # take the longest (two thirds of a run's macOS time in November 2026, when jobs
-        # waited for hours). A pull request runs one job there, these tests with Python
-        # 3.10; main and tags run this job with Python 3.14, the editor's and the wheels'
-        # as well. On other events the entry names no runner, and excludes nothing.
+        # waited for hours). A pull request runs only these tests there, with Python 3.10
+        # (in their parts); main and tags run them with Python 3.14 too, the editor's and
+        # the wheels' as well. On other events the entry names no runner, and excludes
+        # nothing.
         exclude:
           - os: ${{ github.event_name == 'pull_request' && 'macos-26-intel' || 'none' }}
             python: "3.14"
           - {os: ubuntu-24.04, part: 2}
           - {os: macos-latest, part: 2}
-          - {os: macos-26-intel, part: 2}
+        # Adds `parts` to every job of the system it names (it changes no value the jobs
+        # have, so it makes no job of its own).
+        include:
+          - {os: windows-latest, parts: 2}
+          - {os: macos-26-intel, parts: 2}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -100,7 +106,7 @@ jobs:
           python -m pytest -q -W error
           ${{ matrix.os == 'ubuntu-24.04' && matrix.python == '3.14'
           && '--cov=acoustic_spaces --cov-report=term --cov-report=html' || '' }}
-          ${{ matrix.os == 'windows-latest' && format('--shard {0}/2', matrix.part) || '' }}
+          ${{ matrix.parts && format('--shard {0}/{1}', matrix.part, matrix.parts) || '' }}
       - name: Keep the coverage report
         if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.14'
         uses: actions/upload-artifact@v6
