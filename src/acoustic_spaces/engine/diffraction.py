@@ -464,12 +464,26 @@ THIN_SLAB_M = 0.1
 def thin_slabs(edges: Edges, width: float = THIN_SLAB_M) -> tuple[np.ndarray, np.ndarray]:
     """The faces narrower than ``width`` m between two corners of a solid that bend sound,
     parallel and side by side: the top or the end of a thin slab, such as a desk screen,
-    a door leaf or a pane drawn with its thickness. Over such a face the path over both
-    corners (``second_order``) is too low, the more so the narrower the face is against
-    the wavelength, and ``first_order`` and ``direct`` have no path over it (see the
-    validation report's known issues). Returns (P, 2) the face of each corner in the
-    narrow face's plane and (P,) the face's width."""
-    none = np.zeros((0, 2), dtype=np.int64), np.zeros(0)
+    a door leaf or a pane drawn with its thickness. Sound bends over such a slab nearly
+    as over a thin screen; every diffraction mode takes the path over both its corners
+    (:func:`thin_slab_corners`). Returns (P, 2) the face of each corner in the narrow
+    face's plane and (P,) the face's width."""
+    edge, side, width_found = _thin_slab_corners(edges, width)
+    return edges.face[edge, side].reshape(-1, 2).astype(np.int64), width_found
+
+
+def thin_slab_corners(edges: Edges, width: float = THIN_SLAB_M) -> np.ndarray:
+    """(P, 2) the two corners (edges) of each face of :func:`thin_slabs`, both ways round:
+    the pairs of edges over which ``direct`` and ``first_order`` take the path over two
+    edges in turn, as ``second_order`` does over any two."""
+    edge = _thin_slab_corners(edges, width)[0].reshape(-1, 2)
+    return np.concatenate([edge, edge[:, ::-1]]).astype(np.int64)
+
+
+def _thin_slab_corners(edges: Edges, width: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """For :func:`thin_slabs`: (2 P,) the two corners of each narrow face, one after the
+    other, (2 P,) which of each corner's faces (0 or 1) it is, and (P,) its width."""
+    none = np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), np.zeros(0)
     solid = np.flatnonzero(edges.wedge < 2.0 - 1e-9)
     if len(solid) < 2:
         return none
@@ -505,16 +519,12 @@ def thin_slabs(edges: Edges, width: float = THIN_SLAB_M) -> tuple[np.ndarray, np
         overlap = np.minimum(np.maximum(t0, t1), edges.length[edge[a]])
         overlap -= np.maximum(np.minimum(t0, t1), 0.0)
         hit = (apart > 0.0) & (apart < width) & towards & (overlap > apart)
-        pair = np.column_stack(
-            [edges.face[edge[a[hit]], side[a[hit]]], edges.face[edge[b[hit]], side[b[hit]]]]
-        )
-        found.append((pair, apart[hit]))
+        found.append((a[hit], b[hit], apart[hit]))
     if not found:
         return none
-    return (
-        np.concatenate([pair for pair, _ in found]).astype(np.int64),
-        np.concatenate([width for _, width in found]),
-    )
+    a, b, apart = (np.concatenate(part) for part in zip(*found, strict=True))
+    order = np.column_stack([a, b]).reshape(-1)
+    return edge[order], side[order], apart
 
 
 def sheets(model: TraceModel, min_bend_deg: float = MIN_BEND_DEG) -> np.ndarray:
@@ -1446,6 +1456,12 @@ class EdgeDiffraction:
         self.reflections = mode != "direct"
         self.both_sides = bool(both_sides) and self.reflections
         self.two_edges = mode == "second_order"
+        #: With ``direct`` and ``first_order``, the pairs of edges the direct sound bends
+        #: over in turn: the corners of thin slabs (thin_slab_corners), over which sound
+        #: bends nearly as over a thin screen; with ``second_order`` any two.
+        self.slab_corners = (
+            np.zeros((0, 2), dtype=np.int64) if self.two_edges else thin_slab_corners(self.edges)
+        )
         self.threads = int(threads)
         self._edge_pair_cache: np.ndarray | None = None
         #: The paths :meth:`apply` returned last and the waves of their pieces.
@@ -1616,7 +1632,7 @@ class EdgeDiffraction:
         if single is not None:
             first += len(single["distance"])
         double = None
-        if self.two_edges:
+        if self.two_edges or len(self.slab_corners):
             double = self._double(listener, max_delay_s, single, clusters, first, left_out)
         if single is None and double is None:
             if clusters is not None:
@@ -2490,7 +2506,8 @@ class EdgeDiffraction:
     ):
         """The direct sound over two edges in turn (see the module notes), as
         :meth:`_single` gives the paths over one edge, with its pieces as rows from
-        ``start``. ``left_out`` are the paths over one edge :meth:`_in_front` left out."""
+        ``start``: over any two with ``second_order``, over the corners of thin slabs
+        otherwise. ``left_out`` are the paths over one edge :meth:`_in_front` left out."""
         model, edges = self.model, self.edges
         tolerance = _TOLERANCE * self.size
         edge_s, side_s, _, rho_s, phi_s = self._source_side
@@ -2504,7 +2521,7 @@ class EdgeDiffraction:
             np.arange(len(edges)), np.broadcast_to(listener, (len(edges), 3))
         )
         heard = inside & (rho_to > tolerance)
-        pairs = self._edge_pairs()
+        pairs = self._edge_pairs() if self.two_edges else self.slab_corners
         pairs = pairs[seen[pairs[:, 0]] & heard[pairs[:, 1]]]
         if len(pairs) == 0:
             return None
