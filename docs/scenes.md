@@ -69,9 +69,9 @@ that is more, twice the least distance at which a ray traced on the CPU meets a 
 opening, with air on both sides, does not count) and listeners within 1 cm of a source;
 it warns about models that are not closed (rays would escape), listeners so close to a
 surface or an opening that the late part comes out noisy, assignments that match
-nothing, and thin slabs, over whose top the edge diffraction finds too little sound
-(see [Thin slabs](validation.md#known-issues): draw a desk screen, a door leaf or a
-pane as one face). Errors exit with status 1, and with `--strict` warnings too. Normals
+nothing, and thin slabs, over whose top the early part's sound reflected near it is
+not a thin screen's (see [Thin slabs](validation.md#known-issues): draw a desk screen, a
+door leaf or a pane as one face). Errors exit with status 1, and with `--strict` warnings too. Normals
 may point either way:
 the room is the space the faces close off, found from the faces themselves (see
 [Walls, doors and openings](#walls-doors-and-openings)), and a panel standing in the
