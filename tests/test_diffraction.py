@@ -2173,14 +2173,18 @@ def test_a_flat_top_and_then_a_screen_exactly_in_its_plane(tmp_path: Path, coher
     # the source and the listener exactly in that plane. At the top's far edge the
     # top's reflection is on its boundary with the incident wave: one wave, in the
     # bands that add in energy too (as two waves they read 10 to 11 dB above the level
-    # 3 mm above the plane there). The level is that 3 mm above the plane within 1.5 dB
+    # 3 mm above the plane there). The level is that 3 mm above the plane within 2 dB
     # (with the source and the listener swapped it is 2.1 to 5.4 dB lower: a known
-    # issue).
+    # issue). 3 mm above, the path over the top's two edges taken together is up to
+    # 1.5 dB above their cascade (towards the wave calculation's level over a roof and
+    # then a screen, which the paths over the edges are 1.7 dB and more below,
+    # validation/rows.py); exactly in the plane that path leaves out its wave on both
+    # edges' boundaries, where the paths over one edge count once (1.9 dB at 125 Hz).
     quads = edge_diffraction.barrier_quads(3.0) + edge_diffraction.screen_quads(8.0)
     ends = np.array([[-10.0, 0.0, 0.0], [15.0, 0.0, 0.0]])
     level = _past(tmp_path, quads, *ends, coherent=coherent)
     above = _past(tmp_path, quads, *(ends + [0.0, 0.0, 3e-3]), coherent=coherent)
-    np.testing.assert_allclose(level, above, atol=1.7)
+    np.testing.assert_allclose(level, above, atol=2.0)
 
 
 def test_a_map_tests_the_faces_of_diffracting_edges_too(tmp_path: Path, monkeypatch) -> None:
