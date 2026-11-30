@@ -170,6 +170,8 @@ _LEVEL = 1e-6
 #: The four terms of the wedge coefficient (:func:`wedge_terms`) belong to these waves:
 #: the incident wave (0), the reflection off face 0 (1) and that off face n (2).
 _TERM_WAVE = np.array([0, 0, 2, 1])
+#: The wave of a term that is in none (the paths over one edge keep each counted term's).
+_NO_WAVE = np.iinfo(np.int64).min
 #: :func:`_weighted_tail` integrates by Gauss-Legendre quadrature (these nodes and
 #: weights, on 0 to 1) where the smaller of its arguments, times sqrt(pi / 2), is at
 #: most _TAIL_SWITCH, and by Gauss-Laguerre quadrature beyond.
@@ -2433,6 +2435,7 @@ class EdgeDiffraction:
         energy = np.zeros((len(edge), self.wavenumber.shape[0]))
         pressure = (waves * counted[:, :, None, None]).sum(axis=1)
         energy[:, : self.coherent] = np.mean(np.abs(pressure[:, : self.coherent]) ** 2, axis=2)
+        term_keys, kept = None, None
         if clusters is not None:
             late = slice(self.coherent, None)
             carried = (waves * counted[:, :, None, None])[:, :, late]
@@ -2463,6 +2466,8 @@ class EdgeDiffraction:
             # A face the wave comes from behind has no geometric wave of its own.
             alone = ~front[rows, cols]
             keys[alone] = clusters.private(int(alone.sum()))
+            term_keys = np.full(counted.shape, _NO_WAVE, dtype=np.int64)
+            term_keys[rows, cols] = keys
             clusters.add(start + rows, keys, kept[rows, cols] * carried[rows, cols], distance[rows])
             clusters.add(
                 start + np.arange(len(edge)),
@@ -2495,6 +2500,9 @@ class EdgeDiffraction:
             "c": c,
             "waves": waves,
             "counted": counted,
+            "factors": factors,
+            "keys": term_keys,
+            "kept": kept,
             "energy": energy,
             "spectrum": self._spectrum(pressure, distance),
             "distance": distance,
@@ -2724,6 +2732,15 @@ class EdgeDiffraction:
         # also exactly on their common boundary.
         for lit, faces in ((lit1, leave), (lit2, graze)):
             lit[:, 1:] = np.where(faces, lit[:, :1], lit[:, 1:])
+        # Coupled edges with the wave along their face lit at one and dark at the other:
+        # the source in front of that face and the listener behind it (the path over the
+        # second edge alone is there), or the other way round (the path over the first).
+        # That path's term of the face's reflection has no partner at the other edge,
+        # which the listener (or the source) does not see, and this path's wave along the
+        # face stands for it, the negative of it as the face narrows to nothing: the
+        # path over one edge alone that it stands for (lone, -1 for none) and that path's
+        # wave of the face's reflection (lone_wave, 1 or 2, as in _waves).
+        lone, lone_wave = _lone_reflections(single, coupled, lit1, lit2, has1, has2, leave, graze)
 
         # The distance parameters: the source's wave at the first edge, and at the second
         # the first edge's wave, whose radii of curvature are r1 across the path and
@@ -2856,6 +2873,18 @@ class EdgeDiffraction:
         # behind where the face ends.
         on_face = leave.any(axis=1) | graze.any(axis=1)
         waves *= np.where(on_face, 0.5, 1.0)[:, None, None, None, None]
+        # The wave along the face that stands for a lone reflection (above) reflects as
+        # that reflection does, not as the rigid face along which the wave runs.
+        stands = np.flatnonzero(lone >= 0)
+        if len(stands):
+            second = (lone == has1[:, 0])[stands]
+            rigid = np.where(
+                second[:, None, None],
+                factors2[stands, np.where(graze[stands, 0], 0, 1)],
+                factors1[stands, np.where(leave[stands, 0], 0, 1)],
+            )
+            reflects = single["factors"][lone[stands], lone_wave[stands] - 1]
+            waves[stands, 0, 0] *= reflects / rigid
 
         departure = (p1 - self.source) / r0[:, None]
         weight = source_weights(
@@ -2933,6 +2962,28 @@ class EdgeDiffraction:
                 keys[~ok] = clusters.private(int((~ok).sum()))
                 return keys
 
+            # A wave along the face that stands for a lone reflection (above) is that
+            # reflection's term at the other edge, negated: it continues its geometric
+            # wave as that term does, and is part of the diffracted wave of the path over
+            # that edge alone by the rest.
+            stands = np.flatnonzero(lone >= 0)
+            if len(stands):
+                term = (lone[stands], lone_wave[stands])
+                lone_term = t[stands, 0, 0]
+                t = t.copy()
+                t[stands, 0, 0] = 0.0
+                kept_alone = single["kept"][term]
+                clusters.add(
+                    rows[stands], single["keys"][term], kept_alone * lone_term, distance[stands]
+                )
+                clusters.add(
+                    rows[stands],
+                    clusters.diffracted(
+                        self._mirror(off1[0][stands]), self._mirror(off2[0][stands])
+                    ),
+                    np.sqrt(np.maximum(1.0 - kept_alone**2, 0.0)) * lone_term,
+                    distance[stands],
+                )
             for i in range(3):
                 for j in range(3):
                     image = src[i] if j == 0 else model.mirror(src[i], plane2[:, j - 1])
@@ -3387,6 +3438,32 @@ def _along_one_plane(model, edges: Edges, e1, e2, leave, graze) -> np.ndarray:
 
     same = np.abs((normal(e1, leave) * normal(e2, graze)).sum(axis=1)) > 1.0 - 1e-9
     return leave.any(axis=1) & graze.any(axis=1) & same
+
+
+def _lone_reflections(single, coupled, lit1, lit2, has1, has2, leave, graze):
+    """For paths over two coupled edges (``coupled``, (C,)) whose wave along the face they
+    share (the incident wave, wave 0 of ``lit1`` and ``lit2``, (C, 3)) is lit at one edge
+    and dark at the other: the path over one edge alone in ``single`` (``has1`` and
+    ``has2`` of :meth:`EdgeDiffraction._alone`) whose term of the reflection off that
+    face the path stands for, and that wave of it (1 or 2, off face 0 or face n of that
+    edge, along which ``leave`` or ``graze`` (C, 2) runs); -1 and 0 for the others."""
+    lone = np.full(len(coupled), -1, dtype=np.int64)
+    wave = np.zeros(len(coupled), dtype=np.int64)
+    if single is None:
+        return lone, wave
+    # Lit at the first edge and dark at the second: the source sees the second edge,
+    # whose path alone (has1) has the face's reflection; and the other way round.
+    second = coupled & lit1[:, 0] & ~lit2[:, 0] & (has1[:, 0] >= 0)
+    first = coupled & ~lit1[:, 0] & lit2[:, 0] & (has2[:, 0] >= 0)
+    lone[second], wave[second] = has1[second, 0], np.where(graze[second, 0], 1, 2)
+    lone[first], wave[first] = has2[first, 0], np.where(leave[first, 0], 1, 2)
+    # Only where that path counts the term (its keys, where the paths add in energy).
+    rows = np.flatnonzero(lone >= 0)
+    counted = single["counted"][lone[rows], wave[rows]]
+    if single["keys"] is not None:
+        counted &= single["keys"][lone[rows], wave[rows]] != _NO_WAVE
+    lone[rows[~counted]], wave[rows[~counted]] = -1, 0
+    return lone, wave
 
 
 def _term_factors(reflection: np.ndarray, shares: np.ndarray) -> np.ndarray:
