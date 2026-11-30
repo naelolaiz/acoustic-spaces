@@ -1396,10 +1396,10 @@ passes 0.2 µm over the far corner there, the tracer does not find the direct so
 and the level is that of the path over both corners alone (-6.02 dB up to 500 Hz).
 Over the 1 m top the level differs by up to 0.24 dB at 63 Hz and 0.09 dB from 1 kHz up
 between those positions, and at a gable roof's slope (30 degrees, 10 m wide) by up to
-0.27 dB at 63 Hz and 0.05 dB from 125 Hz up (a one-off check). With a top absorbing 0.5, the level 1 mm and 1 cm above the plane of the 1 m
-top is below the rigid top's by the ground wave's loss over the top (0.9 dB at 63 Hz to
-9.3 dB at 8 kHz) within 0.5 dB, as it is just below the plane within 0.12 dB
-(`tests/test_diffraction.py`).
+0.27 dB at 63 Hz and 0.05 dB from 125 Hz up (a one-off check). With a top absorbing 0.5,
+the level 1 mm and 1 cm above the plane of the 1 m top is below the rigid top's by the
+ground wave's loss over the top (0.9 dB at 63 Hz to 9.3 dB at 8 kHz) within 0.5 dB, as
+it is just below the plane within 0.12 dB (`tests/test_diffraction.py`).
 
 Behind the block, with the source still above the plane of its top, the source's wave
 passes the near corner on its way to the far one, round which the listener hears it:
