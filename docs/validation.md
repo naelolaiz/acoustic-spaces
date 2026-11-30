@@ -6368,12 +6368,12 @@ Results:
   level with it: with the top 9 m wide and the screen 1 m past it the level is -6.3
   to -6.9 dB, and `second_order` is 3.1 to 5.6 dB below that (`first_order` 0.3 to
   2.5 dB below it); with the top 5 m wide and the screen 5 m past it, -7.6 to -8.4 dB,
-  `second_order` 2.3 to 3.4 dB below (`first_order` within 1.3 dB), either way round
+  `second_order` 1.8 to 2.7 dB below (`first_order` within 1.3 dB), either way round
   with the rays' own search for reflections. The level also steps with the height of
   the screen's top at that plane: past the 9 m top with `second_order` and every
-  sequence of reflections tested (`method: image_sources`), it is -13.7 to -19.7 dB
-  with the screen's top from 2 mm to a micrometre below the plane, -9.6 to -12.6 dB
-  with it level or up to 0.52 mm above, +0.5 to -1.8 dB from 0.53 to 1.7 mm above,
+  sequence of reflections tested (`method: image_sources`), it is -13.4 to -19.3 dB
+  with the screen's top from 2 mm to a micrometre below the plane, -9.5 to -12.4 dB
+  with it level or up to 0.52 mm above, +0.6 to -1.9 dB from 0.53 to 1.7 mm above,
   from where the path over the screen's top reflects off the top (0.53 mm above, it
   does so at the top's far edge), and -7.9 to -11.7 dB from 1.8 mm to 5 cm above,
   where the screen hides the top's far edge from the listener (from 1.67 mm above; the
@@ -6816,7 +6816,9 @@ Results:
   differently in energy on the two sides. Half a metre above a 10 m top the level
   steps by up to 0.15 dB as the other of the two crosses the top's plane (by 0.24 dB at
   a gable roof's slope in a one-off check), and by 0.01 dB in pressure (at the gable's
-  slope 0.22 dB at 63 Hz as the source crosses it). Over a top
+  slope 0.22 dB at 63 Hz as the source crosses it: above the slope's plane the source
+  has a path over the ridge and then the far eave, 30 dB below the direct sound, which
+  below it would bend over three edges). Over a top
   1 m wide absorbing 0.5, the level 0.3 m above its plane was 0.56 dB above the rigid
   top's at 4 kHz (a one-off check).
 - **Surfaces a hair off the wave solver's cell centres.** The wave solver takes a
