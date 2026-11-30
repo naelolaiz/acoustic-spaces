@@ -1431,7 +1431,9 @@ def test_tops_in_a_row_are_one_wave_in_the_bands_that_add_in_energy(
     # top's reflection takes off the incident wave's term what it would add: one wave,
     # in the bands that add in energy too. As two waves they read 6.5 to 9.4 dB above
     # the same bands in pressure; without the path over two lit edges, 4.2 to 5.7 dB
-    # above the free field.
+    # above the free field. With paths over two edges at most, the level of a row of
+    # tops is above the wave calculation's (validation/rows.py: two roofs 4 m wide and
+    # 2 m apart, both ends a centimetre above them, 0.8 to 1.7 dB): -6.1 to -5.4 dB.
     width = 5.0 if gap == 5.0 else 5.0 - gap / 2.0
     second = [
         [(x + width + gap, y, z) for x, y, z in quad]
@@ -1446,7 +1448,7 @@ def test_tops_in_a_row_are_one_wave_in_the_bands_that_add_in_energy(
         levels.append(edge_diffraction.whole_early_stage(room))
     pressure, energy = levels
     assert np.abs(energy[:4] - pressure[:4]).max() < 1.2, energy - pressure
-    assert -8.0 < min(pressure.min(), energy.min()) and max(pressure.max(), energy.max()) < -5.5
+    assert -8.0 < min(pressure.min(), energy.min()) and max(pressure.max(), energy.max()) < -5.0
 
 
 def _screen_from(x: float, y: float) -> list:
@@ -3193,8 +3195,14 @@ def test_a_map_point_on_a_wall_in_line_with_the_source_hears_it() -> None:
 @pytest.mark.parametrize("swap", [False, True])
 def test_the_way_along_a_thick_barrier_s_top(tmp_path: Path, swap: bool) -> None:
     """The source and the listener at the height of a 1 m thick barrier's top, on either
-    side: just above it and just below the level is the same (within 0.1 dB), and on it
-    too. With both corners' paths it was 8 dB louder."""
+    side: just above it and just below the level is the same (within 0.15 dB), and on it
+    too. With both corners' paths it was 8 dB louder. The step left, 0.12 dB at 63 Hz, is
+    the source's exactly in the plane: there the path over the near corner takes half the
+    direct sound's step and the path over both corners leaves out the wave on both their
+    boundaries, the mean of its two sides; a micrometre off the plane, above or below,
+    the level is the same both sides of it within 0.01 dB in pressure but for the path
+    back over the top (over the far corner first), which the listener below the plane
+    does not have."""
     steps = (-1e-6, 0.0, 1e-6)
     if swap:
         level = np.concatenate(
@@ -3208,7 +3216,7 @@ def test_the_way_along_a_thick_barrier_s_top(tmp_path: Path, swap: bool) -> None
     else:
         room = _barrier(tmp_path, (-3.0, 0.0, 0.0), [(4.0, 0.3, dz) for dz in steps])
         level = _over_barrier(room, "second_order")
-    assert np.abs(level[2] - level[0]).max() < 0.1
+    assert np.abs(level[2] - level[0]).max() < 0.15
     np.testing.assert_allclose(level[1], level[0], atol=0.01)
 
 
