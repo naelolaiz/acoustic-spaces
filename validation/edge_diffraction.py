@@ -1,6 +1,7 @@
 """Check edge diffraction against the exact Biot-Tolstoy-Medwin (BTM) solution.
 
-    python validation/edge_diffraction.py [--json results.json] [--close-screens | --ceiling]
+    python validation/edge_diffraction.py [--json results.json]
+        [--close-screens | --ceiling | --thin-slabs | --absorbing-slabs]
     python validation/edge_diffraction.py --wave-references
 
 The BTM solution writes the sound diffracted by a rigid wedge as an integral along its
@@ -40,6 +41,16 @@ half-plane, which is exact far from the edge, and the engine against it:
   the path over both tops reflects off it, or a strip round that point, second order:
   the engine with both methods, by default and with every band in pressure, against
   the same wave calculation (``ceiling_wave.json``; ``--ceiling`` runs it alone);
+- thin rigid slabs 1 to 30 cm thick, in their shadow and in sight over them, above the
+  top's plane and on either side of it: the engine with each mode against the same wave
+  calculation (``thin_slabs_wave.json``, 1 cm cells), and against a thin screen in the
+  slab's middle (``--thin-slabs`` runs it alone);
+- slabs and blocks 15 cm to 1 m wide whose faces absorb 0.5 (one rigid, and a screen in
+  the middle of one), the source and the listener on either side of the top's plane, in
+  its shadow and in sight over it, at 63 and 125 Hz: the engine against the engine's
+  own wave solver in three dimensions (``absorbing_slabs_wave.json``, ``--wave-references``
+  computes them again, about two minutes a case on four cores; ``--absorbing-slabs``
+  runs it alone);
 - a thin strip, second order: the source and the listener in its shadow on either
   side, the paths over both its edges along each of its faces, against BTM;
 - a thin strip standing free, 1, 2 and 4 m high: the listener crosses the line of sight
@@ -743,6 +754,153 @@ def _print_thin_slabs(rows: list[dict]) -> None:
     for row in rows:
         if row["along"] == 0.0:
             print(f"| {row['case']} | {_row(row['minus_thin_screen_db'])} |")
+
+
+#: Slabs and blocks whose faces absorb against the engine's wave solver in three
+#: dimensions: (width (m), the source's height, the listener's, the faces' absorption, a
+#: thin screen in the block's middle instead). The block runs from x = 0 to the width and
+#: :data:`ABSORBING_SLAB_HALF_M` either side of y = 0, its top at z = 0, closed
+#: :data:`ABSORBING_SLAB_DEPTH_M` below it in the wave solver and open there in the engine
+#: (to which a closed block is a room); the source 3 m before it and the listener 3 m past
+#: it, at y = 0. 14.88 cm is three of the wave solver's cells.
+ABSORBING_SLABS = (
+    (0.1488, 0.3, -0.3, 0.0, False),
+    (0.1488, 0.3, -0.3, 0.5, False),
+    (0.1488, 0.3, -0.3, 0.5, True),
+    (0.3, 0.3, -0.3, 0.5, False),
+    (0.3, -0.3, 0.3, 0.5, False),
+    (0.3, 0.05, -1.0, 0.5, False),
+    (0.3, -1.0, -1.5, 0.5, False),
+    (0.3, 0.3, 0.3, 0.5, False),
+    (1.0, 0.3, -0.3, 0.5, False),
+    (1.0, 0.3, 0.3, 0.5, False),
+)
+ABSORBING_SLAB_HALF_M = 8.0
+ABSORBING_SLAB_DEPTH_M = 8.0
+#: The wave solver's run: its grid (points a wavelength at the top of the 125 Hz band) and
+#: the part of the response compared (s), as the wave solver's own checks form it.
+ABSORBING_SLAB_POINTS = 38.8
+ABSORBING_SLAB_WINDOW_S = 0.045
+#: The wave solver's levels for :data:`ABSORBING_SLABS` (:func:`absorbing_slab_references`).
+ABSORBING_SLABS_STORED = Path(__file__).with_name("absorbing_slabs_wave.json")
+
+
+def _absorbing_slab_name(width, zs, zl, absorption, screen) -> str:
+    what = "a screen in the middle of a block" if screen else "a block"
+    return (
+        f"{what} {100 * width:g} cm wide absorbing {absorption:g}, "
+        f"the source at {zs:g} m, the listener at {zl:g} m"
+    )
+
+
+def _absorbing_slab_quads(width: float, screen: bool, bottom: bool) -> list:
+    a, d = ABSORBING_SLAB_HALF_M, -ABSORBING_SLAB_DEPTH_M
+    if screen:
+        x = width / 2
+        return [[(x, -a, d), (x, a, d), (x, a, 0.0), (x, -a, 0.0)]]
+    quads = [
+        [(0.0, -a, d), (0.0, -a, 0.0), (0.0, a, 0.0), (0.0, a, d)],
+        [(width, -a, d), (width, a, d), (width, a, 0.0), (width, -a, 0.0)],
+        [(0.0, -a, d), (width, -a, d), (width, -a, 0.0), (0.0, -a, 0.0)],
+        [(0.0, a, d), (0.0, a, 0.0), (width, a, 0.0), (width, a, d)],
+        [(0.0, -a, 0.0), (width, -a, 0.0), (width, a, 0.0), (0.0, a, 0.0)],
+    ]
+    if bottom:
+        quads.append([(0.0, -a, d), (0.0, a, d), (width, a, d), (width, -a, d)])
+    return quads
+
+
+def absorbing_slab_references() -> None:
+    """Runs the engine's wave solver for :data:`ABSORBING_SLABS` and stores, in
+    :data:`ABSORBING_SLABS_STORED`, its level at 63 and 125 Hz re the free field over the
+    same distance: the first :data:`ABSORBING_SLAB_WINDOW_S` s of the response (tapered
+    over its last 8 ms) against the free field's from the same pulse, the squared ratio
+    of their spectra averaged over the engine's frequencies in each band."""
+    from acoustic_spaces.engine.wave import STENCILS, source_signal, wave_responses
+
+    stored = {}
+    rate = 48000.0
+    for width, zs, zl, absorption, screen in ABSORBING_SLABS:
+        started = time.time()
+        source, listener = [-3.0, 0.0, zs], [width + 3.0, 0.0, zl]
+        with tempfile.TemporaryDirectory() as tmp:
+            quads = _absorbing_slab_quads(width, screen, bottom=True)
+            room = _room(Path(tmp), "block", quads, source, listener, absorption=absorption)
+            c = room.speed_of_sound()
+            (response,), _ = wave_responses(
+                TraceModel.from_room(room),
+                np.array(source),
+                np.array([listener]),
+                ["l"],
+                max_band_hz=125,
+                length_s=ABSORBING_SLAB_WINDOW_S + 0.01,
+                sample_rate=rate,
+                speed_of_sound=c,
+                points_per_wavelength=ABSORBING_SLAB_POINTS,
+            )
+        rate_used, cell = response.rate, response.cell
+        courant = STENCILS["standard"][1]
+        signal, delay = source_signal(rate_used, cell, courant)
+        lead = round(response.lead_s * rate_used)
+        n = lead + round(rate_used * ABSORBING_SLAB_WINDOW_S)
+        n_fft = 1 << 16
+        f = np.fft.rfftfreq(n_fft, 1.0 / rate_used)
+        distance = float(np.linalg.norm(np.subtract(listener, source)))
+        pulse = np.fft.rfft(signal, n_fft) / (4.0 * math.pi * courant**2 / cell)
+        pulse = pulse * np.exp(-2j * np.pi * f / rate_used * (lead - delay))
+        free = np.fft.irfft(pulse * np.exp(-2j * np.pi * f * distance / c) / distance, n_fft)
+        taper = round(rate_used * 0.008)
+        window = np.ones(n)
+        window[-taper:] = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, taper)))
+
+        def spectrum(x, window=window, n=n, n_fft=n_fft):
+            return np.fft.rfft(np.asarray(x[:n], dtype=float) * window, n_fft)
+
+        ratio = np.abs(spectrum(response.signals[:, 0]) / spectrum(free)) ** 2
+        name = _absorbing_slab_name(width, zs, zl, absorption, screen)
+        stored[name] = {
+            "source": source,
+            "listener": listener,
+            "cell": round(float(cell), 5),
+            "wave_db": [
+                round(float(10 * np.log10(np.interp(band, f, ratio).mean())), 3)
+                for band in band_frequencies()[0][:2]
+            ],
+        }
+        print(f"{name} ({time.time() - started:.0f} s)", flush=True)
+        ABSORBING_SLABS_STORED.write_text(json.dumps(stored, indent=1) + "\n")
+
+
+def absorbing_slabs(folder: Path) -> list[dict]:
+    """:data:`ABSORBING_SLABS`: the engine (``second_order``, by default: the 63 and
+    125 Hz bands in pressure) against the wave solver's stored levels."""
+    stored = json.loads(ABSORBING_SLABS_STORED.read_text())
+    out = []
+    for width, zs, zl, absorption, screen in ABSORBING_SLABS:
+        name = _absorbing_slab_name(width, zs, zl, absorption, screen)
+        entry = stored[name]
+        quads = _absorbing_slab_quads(width, screen, bottom=False)
+        settings = {"early": {"diffraction": "second_order"}}
+        room = _room(
+            folder, "block", quads, entry["source"], entry["listener"], settings, absorption
+        )
+        level = whole_early_stage(room)[:2]
+        wave = np.array(entry["wave_db"])
+        out.append(
+            {
+                "case": name,
+                "wave_db": wave.tolist(),
+                "engine_minus_wave_db": (level - wave).tolist(),
+            }
+        )
+    return out
+
+
+def _print_absorbing_slabs(rows: list[dict]) -> None:
+    print("\n| absorbing slabs, against the wave solver (dB) | 63 | 125 |\n|---|---:|---:|")
+    for row in rows:
+        print(f"| {row['case']}: wave solver | {_row(row['wave_db'])} |")
+        print(f"| engine - wave solver | {_row(row['engine_minus_wave_db'])} |")
 
 
 #: A thin ceiling 1 m over two thin screens 2 m apart (tops at z = 0, x = -1 and 1),
@@ -1858,6 +2016,11 @@ def main() -> None:
         "--thin-slabs", action="store_true", help="only thin slabs against the waves"
     )
     parser.add_argument(
+        "--absorbing-slabs",
+        action="store_true",
+        help="only absorbing slabs against the wave solver",
+    )
+    parser.add_argument(
         "--wave-references", action="store_true", help="run the wave calculation again"
     )
     args = parser.parse_args()
@@ -1865,6 +2028,7 @@ def main() -> None:
         close_screen_references()
         ceiling_references()
         thin_slab_references()
+        absorbing_slab_references()
         return
     header = " | ".join(f"{f:g}" for f in OCTAVE_BANDS_HZ)
     rule = "|---|" + "---:|" * len(OCTAVE_BANDS_HZ)
@@ -1887,6 +2051,13 @@ def main() -> None:
         with tempfile.TemporaryDirectory() as tmp:
             results["thin_slabs"] = thin_slabs(Path(tmp))
         _print_thin_slabs(results["thin_slabs"])
+        if args.json:
+            Path(args.json).write_text(json.dumps(results, indent=2))
+        return
+    if args.absorbing_slabs:
+        with tempfile.TemporaryDirectory() as tmp:
+            results["absorbing_slabs"] = absorbing_slabs(Path(tmp))
+        _print_absorbing_slabs(results["absorbing_slabs"])
         if args.json:
             Path(args.json).write_text(json.dumps(results, indent=2))
         return
@@ -1930,6 +2101,9 @@ def main() -> None:
 
         results["thin_slabs"] = thin_slabs(folder)
         _print_thin_slabs(results["thin_slabs"])
+
+        results["absorbing_slabs"] = absorbing_slabs(folder)
+        _print_absorbing_slabs(results["absorbing_slabs"])
 
         results["thin_strip"] = thin_strip(folder)
         print(f"\n| a thin strip, level re free field (dB) | {header} |\n{rule}")

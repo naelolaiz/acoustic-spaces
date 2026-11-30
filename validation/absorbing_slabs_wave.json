@@ -1,0 +1,172 @@
+{
+ "a block 14.88 cm wide absorbing 0, the source at 0.3 m, the listener at -0.3 m": {
+  "source": [
+   -3.0,
+   0.0,
+   0.3
+  ],
+  "listener": [
+   3.1488,
+   0.0,
+   -0.3
+  ],
+  "cell": 0.0372,
+  "wave_db": [
+   -4.33,
+   -4.919
+  ]
+ },
+ "a block 14.88 cm wide absorbing 0.5, the source at 0.3 m, the listener at -0.3 m": {
+  "source": [
+   -3.0,
+   0.0,
+   0.3
+  ],
+  "listener": [
+   3.1488,
+   0.0,
+   -0.3
+  ],
+  "cell": 0.0372,
+  "wave_db": [
+   -4.621,
+   -5.148
+  ]
+ },
+ "a screen in the middle of a block 14.88 cm wide absorbing 0.5, the source at 0.3 m, the listener at -0.3 m": {
+  "source": [
+   -3.0,
+   0.0,
+   0.3
+  ],
+  "listener": [
+   3.1488,
+   0.0,
+   -0.3
+  ],
+  "cell": 0.0372,
+  "wave_db": [
+   -4.418,
+   -4.917
+  ]
+ },
+ "a block 30 cm wide absorbing 0.5, the source at 0.3 m, the listener at -0.3 m": {
+  "source": [
+   -3.0,
+   0.0,
+   0.3
+  ],
+  "listener": [
+   3.3,
+   0.0,
+   -0.3
+  ],
+  "cell": 0.0372,
+  "wave_db": [
+   -4.755,
+   -5.256
+  ]
+ },
+ "a block 30 cm wide absorbing 0.5, the source at -0.3 m, the listener at 0.3 m": {
+  "source": [
+   -3.0,
+   0.0,
+   -0.3
+  ],
+  "listener": [
+   3.3,
+   0.0,
+   0.3
+  ],
+  "cell": 0.0372,
+  "wave_db": [
+   -4.749,
+   -5.248
+  ]
+ },
+ "a block 30 cm wide absorbing 0.5, the source at 0.05 m, the listener at -1 m": {
+  "source": [
+   -3.0,
+   0.0,
+   0.05
+  ],
+  "listener": [
+   3.3,
+   0.0,
+   -1.0
+  ],
+  "cell": 0.0372,
+  "wave_db": [
+   -6.517,
+   -7.803
+  ]
+ },
+ "a block 30 cm wide absorbing 0.5, the source at -1 m, the listener at -1.5 m": {
+  "source": [
+   -3.0,
+   0.0,
+   -1.0
+  ],
+  "listener": [
+   3.3,
+   0.0,
+   -1.5
+  ],
+  "cell": 0.0372,
+  "wave_db": [
+   -9.518,
+   -11.724
+  ]
+ },
+ "a block 30 cm wide absorbing 0.5, the source at 0.3 m, the listener at 0.3 m": {
+  "source": [
+   -3.0,
+   0.0,
+   0.3
+  ],
+  "listener": [
+   3.3,
+   0.0,
+   0.3
+  ],
+  "cell": 0.0372,
+  "wave_db": [
+   -3.666,
+   -3.615
+  ]
+ },
+ "a block 100 cm wide absorbing 0.5, the source at 0.3 m, the listener at -0.3 m": {
+  "source": [
+   -3.0,
+   0.0,
+   0.3
+  ],
+  "listener": [
+   4.0,
+   0.0,
+   -0.3
+  ],
+  "cell": 0.0372,
+  "wave_db": [
+   -4.996,
+   -5.447
+  ]
+ },
+ "a block 100 cm wide absorbing 0.5, the source at 0.3 m, the listener at 0.3 m": {
+  "source": [
+   -3.0,
+   0.0,
+   0.3
+  ],
+  "listener": [
+   4.0,
+   0.0,
+   0.3
+  ],
+  "cell": 0.0372,
+  "wave_db": [
+   -3.796,
+   -3.691
+  ]
+ }
+}
