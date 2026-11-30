@@ -109,7 +109,7 @@ from acoustic_spaces.air import speed_of_sound
 from acoustic_spaces.engine import early as early_stage
 from acoustic_spaces.engine import early_paths
 from acoustic_spaces.engine.coherent import total_energy
-from acoustic_spaces.engine.diffraction import band_frequencies, diffract, find_edges
+from acoustic_spaces.engine.diffraction import THIN_SLAB_M, band_frequencies, diffract, find_edges
 from acoustic_spaces.engine.model import TraceModel
 from acoustic_spaces.materials import OCTAVE_BANDS_HZ
 
@@ -675,10 +675,13 @@ def thin_slab_references() -> None:
 
 
 def thin_slabs(folder: Path) -> list[dict]:
-    """Thin rigid slabs (:data:`THIN_SLABS`): the engine with each diffraction mode, by
-    default (the 63 and 125 Hz bands in pressure) and with ``second_order`` in pressure
-    in every band compared, against the wave calculation; and with ``second_order`` by
-    default, in every band, against a thin screen in the slab's middle in the engine."""
+    """Thin rigid slabs (:data:`THIN_SLABS`): the engine by default (the 63 and 125 Hz
+    bands in pressure) with ``second_order``, and with ``first_order`` and ``direct`` over
+    the slabs those take the paths over both corners of (thinner than
+    :data:`~acoustic_spaces.engine.diffraction.THIN_SLAB_M`), and with ``second_order``
+    in pressure in every band compared, against the wave calculation; and with
+    ``second_order`` by default, in every band, against a thin screen in the slab's
+    middle in the engine."""
     stored = json.loads(THIN_SLABS_STORED.read_text())
     out = []
     for width, zs, zl in THIN_SLABS:
@@ -697,7 +700,8 @@ def thin_slabs(folder: Path) -> list[dict]:
                 "wave_db": wave.tolist(),
             }
             room = _room(folder, "slab", barrier_quads(width), source, receiver)
-            for mode in ("second_order", "first_order", "direct"):
+            modes = ("second_order", "first_order", "direct") if width < THIN_SLAB_M else ()
+            for mode in modes or ("second_order",):
                 level = engine(room, mode, coherent=COHERENT)[1]
                 row[f"{mode}_minus_wave_db"] = (level[:bands] - wave).tolist()
                 if mode == "second_order":
@@ -721,15 +725,17 @@ def _print_thin_slabs(rows: list[dict]) -> None:
         where = f"{row['case']}, {row['along']:g} m along"
         print(f"| {where}: wave calculation | {_row(row['wave_db'])} |")
         for mode in ("second_order", "first_order", "direct"):
-            print(f"| {mode} - waves | {_row(row[f'{mode}_minus_wave_db'])} |")
+            if f"{mode}_minus_wave_db" in row:
+                print(f"| {mode} - waves | {_row(row[f'{mode}_minus_wave_db'])} |")
         print(f"| second_order in pressure - waves | {_row(row['in_pressure_minus_wave_db'])} |")
+    thinner = f" (slabs thinner than {100 * THIN_SLAB_M:g} cm)"
     for key, label in (
         ("second_order_minus_wave_db", "second_order"),
-        ("first_order_minus_wave_db", "first_order"),
-        ("direct_minus_wave_db", "direct"),
+        ("first_order_minus_wave_db", "first_order" + thinner),
+        ("direct_minus_wave_db", "direct" + thinner),
         ("in_pressure_minus_wave_db", "second_order in pressure"),
     ):
-        worst = np.abs([row[key] for row in rows]).max(axis=0)
+        worst = np.abs([row[key] for row in rows if key in row]).max(axis=0)
         print(f"| largest difference, {label} | {_row(worst)} |")
     header = " | ".join(f"{f:g}" for f in OCTAVE_BANDS_HZ)
     print(f"\n| over a thin slab, second_order - thin screen (dB) | {header} |")
