@@ -59,11 +59,19 @@ the way along it. Near the first edge's boundaries its wave still curves like th
 source's, not like a wave from the edge, and the second edge's distance parameter takes
 that curvature where the wave reaches it; seen from the listener, the same holds for the
 second edge's wave at the first. Each edge takes the other's curvature by how much
-nearer the other's boundary is, so the path is the same both ways round. In the bands
-where the paths add in energy, each term splits at each edge as at one: near the first
-edge's boundary it is part of the wave of the path over the second edge alone, near the
-second's of the path over the first alone, and well off both the waves of the two
-edges add coherently. Where the source's wave reaches the listener past both edges, the
+nearer the other's boundary is, so the path is the same both ways round. Two parallel
+edges whose path runs along a face of each in one plane (the top of a thick wall or of
+a slab, a slab's end, a strip) stand in each other's transition zones, the more so the
+closer they are: there each pair of their terms takes the uniform double transition
+function (:func:`double_transition`) with each edge's own distance parameter, which
+tends to one edge's as the face narrows, so that over a slab whose top narrows to
+nothing the path tends to the thin screen's. With ``first_order`` and ``direct`` the
+direct sound bends over the two corners of a thin slab, a face narrower than
+:data:`THIN_SLAB_M` between them (:func:`thin_slab_corners`), in the same way. In the
+bands where the paths add in energy, each term splits at each edge as at one: near the
+first edge's boundary it is part of the wave of the path over the second edge alone,
+near the second's of the path over the first alone, and well off both the waves of the
+two edges add coherently. Where the source's wave reaches the listener past both edges, the
 paths over each edge alone both take their terms off it, and the path over both gives
 back what they take twice: over a block's top that the source and the listener both
 just clear, the direct sound and its reflection off the top less the two corners' terms
@@ -2736,7 +2744,8 @@ class EdgeDiffraction:
         # sin b1)^2), between 1/r1 and 1/(r0 + r1). Seen from the listener the same holds
         # for the second edge's wave at the first. The second edge's distance parameter
         # takes the first curvature and the first edge's the second, each by its share of
-        # the two, so that the path is the same both ways round.
+        # the two, so that the path is the same both ways round. Coupled edges keep their
+        # own (own1, own2): their double transition function holds that curvature.
         kl1, kl2 = k * length1[:, None, None], k * length2[:, None, None]
         own1, own2 = kl1[coupled], kl2[coupled]
         factors1 = self._face_factors(e1, sin1, phi_s1)
