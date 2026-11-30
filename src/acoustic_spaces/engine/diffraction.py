@@ -2917,6 +2917,16 @@ class EdgeDiffraction:
         # of the second that it arrives along (whether or not the face reaches the other
         # edge), the incident wave on its boundary there: the paths over one edge count
         # once then (_in_front), and this one is left out.
+        # But not along the top of a block or a slab (coupled corners of solids) with
+        # only the source in its plane, or only the listener: the path over the near
+        # corner alone has its term of the top's reflection on the dark side there (the
+        # top's lit side has no width), which the path over the far corner alone takes
+        # back just off the plane with its term on the lit side, which the edge fade
+        # adds; in the plane the fade has no path. This path counts that term (its way
+        # is this path's, the source, the near corner and the far one in line) and
+        # carries all its waves, as just off the plane on the top's side, where the
+        # source and the listener are in sight (_plane_twins). With the listener in the
+        # plane it is the other way round. With both in it this path is left out.
         # In the coherent bands all the waves the path carries add in pressure, and add
         # to the paths over one edge in the impulse response.
         exact1 = (np.abs(angle1[:, 0]) <= _ON_BOUNDARY) & leave.any(axis=1)
@@ -2997,6 +3007,9 @@ class EdgeDiffraction:
                     np.sqrt(np.maximum(1.0 - kept_alone**2, 0.0)) * lone_term,
                     distance[stands],
                 )
+            # The term a path counts with the source or the listener in the plane of
+            # the face it runs along (above) takes back the other corner's: in the
+            # same wave, which continues as that one does.
             if len(twins):
                 other = (partner[twins], partner_wave[twins])
                 kept_twin = single["kept"][other]
@@ -3469,10 +3482,15 @@ def _along_one_plane(model, edges: Edges, e1, e2, leave, graze) -> np.ndarray:
 
 
 def _plane_twins(single, coupled, exact1, exact2, has1, has2, leave, graze):
-    """(C,) the path over one edge alone (-1 for none) whose term of the reflection off
-    the face along which a path over two coupled edges runs that path counts, and
-    (C,) the path over the other edge alone whose term of that reflection on its dark
-    side it takes back, with each term's wave (1 or 2, as in :func:`_waves`)."""
+    """With only the source (``exact1``) or only the listener (``exact2``) exactly in
+    the plane of the face along which a path over two coupled corners of solids runs
+    (``coupled``), (C,) the path over the corner at the far end of that face from
+    them alone (-1 for none), whose term of the face's reflection is on the lit side
+    with its path not found, which the path over both counts; and (C,) the path over
+    the other corner alone, whose term of that reflection, on the dark side, that one
+    takes back (in the bands that add in energy, in that term's wave); each with its
+    term's wave (1 or 2, as in :func:`_waves`). ``has1``, ``has2``, ``leave`` and
+    ``graze`` as in :meth:`EdgeDiffraction._double`."""
     count = len(coupled)
     twin, partner = np.full(count, -1, dtype=np.int64), np.full(count, -1, dtype=np.int64)
     wave, partner_wave = np.zeros(count, dtype=np.int64), np.zeros(count, dtype=np.int64)

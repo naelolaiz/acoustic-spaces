@@ -3199,14 +3199,14 @@ def test_a_map_point_on_a_wall_in_line_with_the_source_hears_it() -> None:
 @pytest.mark.parametrize("swap", [False, True])
 def test_the_way_along_a_thick_barrier_s_top(tmp_path: Path, swap: bool) -> None:
     """The source and the listener at the height of a 1 m thick barrier's top, on either
-    side: just above it and just below the level is the same (within 0.15 dB), and on it
-    too. With both corners' paths it was 8 dB louder. The step left, 0.12 dB at 63 Hz, is
-    the source's exactly in the plane: there the path over the near corner takes half the
-    direct sound's step and the path over both corners leaves out the wave on both their
-    boundaries, the mean of its two sides; a micrometre off the plane, above or below,
-    the level is the same both sides of it within 0.01 dB in pressure but for the path
-    back over the top (over the far corner first), which the listener below the plane
-    does not have."""
+    side: just above it and just below the level is the same (within 0.05 dB), and on it
+    too. With both corners' paths it was 8 dB louder. The step left, 0.04 dB at 63 Hz, is
+    the path back over the top (over the far corner first), which the listener below the
+    plane does not have. With the source exactly in the plane and the listener above it,
+    the path over both corners counts the far corner's term of the top's reflection,
+    which takes back the near corner's on its dark side, as the edge fade does just above
+    the plane: before, it left out its waves on both their boundaries, the mean of its two
+    sides, which the coupled corners' terms no longer match (0.52 dB step)."""
     steps = (-1e-6, 0.0, 1e-6)
     if swap:
         level = np.concatenate(
@@ -3220,7 +3220,7 @@ def test_the_way_along_a_thick_barrier_s_top(tmp_path: Path, swap: bool) -> None
     else:
         room = _barrier(tmp_path, (-3.0, 0.0, 0.0), [(4.0, 0.3, dz) for dz in steps])
         level = _over_barrier(room, "second_order")
-    assert np.abs(level[2] - level[0]).max() < 0.15
+    assert np.abs(level[2] - level[0]).max() < 0.05
     np.testing.assert_allclose(level[1], level[0], atol=0.01)
 
 
