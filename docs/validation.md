@@ -1749,13 +1749,13 @@ level:
 
 | thick barrier, `second_order` (dB) | 63 | 125 | 250 | 500 | 1000 | 2000 | 4000 | 8000 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| listener 0.5 m up | -9.85 | -6.96 | +3.01 | -5.66 | -5.54 | -5.18 | -5.08 | -5.40 |
-| 1.5 m up | -5.06 | -0.27 | -0.49 | -3.20 | -2.44 | -2.14 | -2.17 | -2.41 |
-| 2.5 m up | -1.09 | -5.48 | +3.83 | -2.53 | -2.11 | -1.89 | -1.75 | -1.90 |
+| listener 0.5 m up | -9.77 | -7.06 | +2.77 | -5.93 | -5.74 | -5.29 | -5.13 | -5.42 |
+| 1.5 m up | -4.81 | -0.22 | -0.64 | -3.46 | -2.69 | -2.31 | -2.25 | -2.45 |
+| 2.5 m up | -0.79 | -5.24 | +3.89 | -2.64 | -2.28 | -2.05 | -1.85 | -1.96 |
 
 A path over two edges takes no reflection off the ground, so of the four paths over
-the barrier the engine has one: 1.7 to 5.7 dB low from 500 Hz up, and up to 9.9 dB low
-and 3.8 dB high below, where the four interfere. `both_sides`, which pairs reflections
+the barrier the engine has one: 1.9 to 5.9 dB low from 500 Hz up, and up to 9.8 dB low
+and 3.9 dB high below, where the four interfere. `both_sides`, which pairs reflections
 round one edge, and the fade change nothing here (see [Known issues](#known-issues)).
 
 ### Round a corner indoors
@@ -6315,8 +6315,8 @@ Results:
   source over a ground that scatters has bursts of it that change with the seed.
 - **Paths over two edges take no reflections.** With `second_order` a path over two
   edges reflects nowhere before, between or after them, so behind a thick barrier on a
-  hard ground the engine has one of the four paths over it: 1.7 to 5.7 dB low from
-  500 Hz up, and off by up to 9.9 dB below (see
+  hard ground the engine has one of the four paths over it: 1.9 to 5.9 dB low from
+  500 Hz up, and off by up to 9.8 dB below (see
   [Reflections that fade at edges](#reflections-that-fade-at-edges-against-the-exact-solution)).
   In sight just over a building's roof the path over both of its edges has no copies
   off the ground either. In a one-off check against the package's wave solver (8

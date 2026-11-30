@@ -302,7 +302,7 @@ each octave band:
   over a thick wall or barrier, round both corners of a doorway's jamb, over two screens
   in a row. A path over two edges reflects nowhere, so over a thick barrier on a hard
   ground the reflections off the ground before and after it are missing, and the level
-  comes out 1.7 to 5.7 dB low from 500 Hz up (see the
+  comes out 1.9 to 5.9 dB low from 500 Hz up (see the
   [validation report](validation.md#known-issues)). Where the path runs along a face
   of both edges (a thick wall's or a slab's top), the two edges stand in each other's
   transition zones and their terms are taken together, so that over a slab whose top

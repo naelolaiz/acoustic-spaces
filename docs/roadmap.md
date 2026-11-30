@@ -131,7 +131,7 @@ Edge diffraction:
   row of edges near grazing taken as one, fading at the row's ends.
 - [ ] Reflections on paths over two edges (`second_order`, and over a thin slab's
   corners with every setting): behind a thick barrier on a hard ground the engine has
-  one of the four paths over it, 1.7 to 5.7 dB low from 500 Hz up.
+  one of the four paths over it, 1.9 to 5.9 dB low from 500 Hz up.
 - [x] The path over the two corners of a thin slab (a desk screen, a door leaf or a pane
   drawn with its thickness), by the uniform double transition function of two edges
   along a face they share, with `first_order` and `direct` too: over a rigid slab 1 to
