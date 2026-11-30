@@ -51,6 +51,10 @@ half-plane, which is exact far from the edge, and the engine against it:
   own wave solver in three dimensions (``absorbing_slabs_wave.json``, ``--wave-references``
   computes them again, about two minutes a case on four cores; ``--absorbing-slabs``
   runs it alone);
+- an opening 2 m wide in a rigid wall 0.1 to 0.4 m thick, seen through at a slant, the
+  source above the plane of one side of it and the listener below that plane:
+  ``second_order`` by default and with every band in pressure against the same wave
+  calculation (``openings_wave.json``; ``--openings`` runs it alone);
 - a thin strip, second order: the source and the listener in its shadow on either
   side, the paths over both its edges along each of its faces, against BTM;
 - a thin strip standing free, 1, 2 and 4 m high: the listener crosses the line of sight
@@ -901,6 +905,115 @@ def _print_absorbing_slabs(rows: list[dict]) -> None:
     for row in rows:
         print(f"| {row['case']}: wave solver | {_row(row['wave_db'])} |")
         print(f"| engine - wave solver | {_row(row['engine_minus_wave_db'])} |")
+
+
+#: Openings 2 m wide in a rigid wall these depths (m) thick: the wall from x = 0 to the
+#: depth, open between z = 0 and :data:`OPENING_WIDTH_M`, its edges along y; the source
+#: :data:`OPENING_SOURCE` past the wall's far face and above the opening's lower side,
+#: the listener :data:`OPENING_LISTENER` before its near face and below that side, the
+#: two in sight through the opening. As examples/archway's arch, 0.4 m deep, seen from the
+#: singer's place; :data:`OPENING_ALONG` m apart along the edges.
+OPENINGS = (0.1, 0.2, 0.4)
+OPENING_WIDTH_M = 2.0
+#: (x past the far face, z), (x before the near face, z) (m).
+OPENING_SOURCE = (2.2, 3.4)
+OPENING_LISTENER = (2.6, -1.8)
+OPENING_ALONG = (0.0, 0.4)
+#: The wave calculation's levels for :data:`OPENINGS` (:func:`opening_references`).
+OPENINGS_STORED = Path(__file__).with_name("openings_wave.json")
+
+
+def _opening_name(depth: float) -> str:
+    return f"an opening in a wall {100 * depth:g} cm thick"
+
+
+def _opening_quads(depth: float) -> list:
+    """The wall's two sides round the opening, as :func:`barrier_quads` (the lower one)
+    and its mirror image about the opening's middle (the upper one)."""
+    lower = barrier_quads(depth)
+    upper = [[(x, y, OPENING_WIDTH_M - z) for x, y, z in reversed(q)] for q in lower]
+    return lower + upper
+
+
+def opening_references() -> None:
+    """Runs the wave calculation for :data:`OPENINGS` (2 cm cells, as ``rows.py``'s) and
+    stores its levels in :data:`OPENINGS_STORED`, with the places of the source's and
+    the listener's cells; a point source's field at each of :data:`OPENING_ALONG`."""
+    import rows  # the wave calculation; it imports this module
+
+    h = rows.GRID_M
+    stored = {}
+    for depth in OPENINGS:
+        started = time.time()
+        solids = [(0.0, depth, -math.inf, 0.0), (0.0, depth, OPENING_WIDTH_M, math.inf)]
+        frame = dict(x_range=(-3.4, depth + 3.0), z_range=(-2.6, OPENING_WIDTH_M + 2.2))
+        source = (depth + OPENING_SOURCE[0] + 0.5 * h, rows._cell(OPENING_SOURCE[1]))
+        listener = (-OPENING_LISTENER[0] + 0.5 * h, rows._cell(OPENING_LISTENER[1]))
+        # By reciprocity, from the listener's place.
+        traces, dt, at, heard = rows.fdtd(solids, listener, [source], **frame)
+        free = rows.fdtd([], listener, [source], **frame)[0]
+        distance = math.hypot(at[0] - heard[0][0], at[1] - heard[0][1])
+        along = np.array(OPENING_ALONG)
+        pressure = rows.point_source(traces[:, 0], free[:, 0], distance, dt, along=along)
+        stored[_opening_name(depth)] = {
+            "source": [round(heard[0][0] - 0.5 * h, 9), 0.0, round(heard[0][1], 9)],
+            "listener": [round(at[0] - 0.5 * h, 9), 0.0, round(at[1], 9)],
+            "along": list(OPENING_ALONG),
+            "wave_db": [
+                [round(float(v), 3) for v in rows.band_levels(row, math.hypot(distance, y))]
+                for row, y in zip(pressure, OPENING_ALONG, strict=True)
+            ],
+        }
+        print(f"{_opening_name(depth)} ({time.time() - started:.0f} s)", flush=True)
+        OPENINGS_STORED.write_text(json.dumps(stored, indent=1) + "\n")
+
+
+def openings(folder: Path) -> list[dict]:
+    """Openings in a thick rigid wall, seen through (:data:`OPENINGS`): the engine with
+    ``second_order`` by default (the 63 and 125 Hz bands in pressure) and with every band
+    compared in pressure, against the wave calculation."""
+    stored = json.loads(OPENINGS_STORED.read_text())
+    out = []
+    for depth in OPENINGS:
+        entry = stored[_opening_name(depth)]
+        for y, wave in zip(entry["along"], entry["wave_db"], strict=True):
+            source = np.array(entry["source"])
+            receiver = np.array(entry["listener"]) + np.array([0.0, y, 0.0])
+            wave = np.array(wave)
+            bands = len(wave)
+            room = _room(folder, "opening", _opening_quads(depth), source, receiver)
+            default = engine(room, "second_order", coherent=COHERENT)[1]
+            pressure = engine(room, "second_order", coherent=bands)[1]
+            out.append(
+                {
+                    "case": _opening_name(depth),
+                    "along": y,
+                    "source": source.tolist(),
+                    "receiver": receiver.tolist(),
+                    "wave_db": wave.tolist(),
+                    "default_minus_wave_db": (default[:bands] - wave).tolist(),
+                    "in_pressure_minus_wave_db": (pressure[:bands] - wave).tolist(),
+                }
+            )
+    return out
+
+
+def _print_openings(rows: list[dict]) -> None:
+    bands = len(rows[0]["wave_db"])
+    header = " | ".join(f"{f:g}" for f in OCTAVE_BANDS_HZ[:bands])
+    print(f"\n| an opening seen through, against the waves (dB) | {header} |")
+    print("|---|" + "---:|" * bands)
+    for row in rows:
+        where = f"{row['case']}, {row['along']:g} m along"
+        print(f"| {where}: wave calculation | {_row(row['wave_db'])} |")
+        print(f"| second_order - waves | {_row(row['default_minus_wave_db'])} |")
+        print(f"| second_order in pressure - waves | {_row(row['in_pressure_minus_wave_db'])} |")
+    for key, label in (
+        ("default_minus_wave_db", "second_order"),
+        ("in_pressure_minus_wave_db", "second_order in pressure"),
+    ):
+        worst = np.abs([row[key] for row in rows]).max(axis=0)
+        print(f"| largest difference, {label} | {_row(worst)} |")
 
 
 #: A thin ceiling 1 m over two thin screens 2 m apart (tops at z = 0, x = -1 and 1),
@@ -2021,6 +2134,9 @@ def main() -> None:
         help="only absorbing slabs against the wave solver",
     )
     parser.add_argument(
+        "--openings", action="store_true", help="only openings in a thick wall against the waves"
+    )
+    parser.add_argument(
         "--wave-references", action="store_true", help="run the wave calculation again"
     )
     args = parser.parse_args()
@@ -2028,6 +2144,7 @@ def main() -> None:
         close_screen_references()
         ceiling_references()
         thin_slab_references()
+        opening_references()
         absorbing_slab_references()
         return
     header = " | ".join(f"{f:g}" for f in OCTAVE_BANDS_HZ)
@@ -2058,6 +2175,13 @@ def main() -> None:
         with tempfile.TemporaryDirectory() as tmp:
             results["absorbing_slabs"] = absorbing_slabs(Path(tmp))
         _print_absorbing_slabs(results["absorbing_slabs"])
+        if args.json:
+            Path(args.json).write_text(json.dumps(results, indent=2))
+        return
+    if args.openings:
+        with tempfile.TemporaryDirectory() as tmp:
+            results["openings"] = openings(Path(tmp))
+        _print_openings(results["openings"])
         if args.json:
             Path(args.json).write_text(json.dumps(results, indent=2))
         return
@@ -2104,6 +2228,9 @@ def main() -> None:
 
         results["absorbing_slabs"] = absorbing_slabs(folder)
         _print_absorbing_slabs(results["absorbing_slabs"])
+
+        results["openings"] = openings(folder)
+        _print_openings(results["openings"])
 
         results["thin_strip"] = thin_strip(folder)
         print(f"\n| a thin strip, level re free field (dB) | {header} |\n{rule}")
