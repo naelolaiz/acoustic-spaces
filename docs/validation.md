@@ -1309,10 +1309,10 @@ each band:
 
 | the line of sight over a free strip (dB) | 63 | 125 | 250 | 500 | 1000 | 2000 | 4000 | 8000 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 m high, largest difference, `second_order` | 0.09 | 0.02 | 0.02 | 0.01 | 0.01 | 0.00 | 0.00 | 0.00 |
+| 1 m high, largest difference, `second_order` | 0.05 | 0.04 | 0.02 | 0.01 | 0.01 | 0.00 | 0.00 | 0.00 |
 | `direct` and `first_order` | 1.00 | 1.08 | 0.38 | 0.17 | 0.04 | 0.01 | 0.00 | 0.00 |
 | step across the line, the edge diffraction alone (`direct`) | -3.43 | -3.01 | -1.67 | +1.80 | +0.20 | -0.19 | -0.33 | -0.00 |
-| 2 m high, largest difference, `second_order` | 0.05 | 0.04 | 0.01 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+| 2 m high, largest difference, `second_order` | 0.07 | 0.04 | 0.01 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
 | `direct` and `first_order` | 1.38 | 0.39 | 0.07 | 0.04 | 0.01 | 0.01 | 0.00 | 0.00 |
 | step across the line, the edge diffraction alone | -1.79 | +1.02 | +0.61 | -0.40 | -0.30 | -0.06 | -0.03 | -0.01 |
 | 4 m high, largest difference, `second_order` | 0.01 | 0.02 | 0.01 | 0.00 | 0.00 | 0.00 | 0.00 | 0.01 |
@@ -1322,7 +1322,7 @@ each band:
 With every mode the level steps by less than 0.005 dB across the line, as BTM's does.
 `direct` and `first_order` have no path over both edges, and behind the strips 1 and
 2 m high are up to 1.4 dB from BTM at 63 Hz, as over the strip above. The edge
-diffraction alone, without those terms, steps there (with `second_order` by 2.80, 1.63
+diffraction alone, without those terms, steps there (with `second_order` by 2.80, 1.64
 and 0.78 dB at 63 Hz).
 
 Along a top absorbing 0.2 to 0.8, the ground wave's loss is too large against the full
