@@ -2451,7 +2451,9 @@ class EdgeDiffraction:
             rows_found, at = np.unique(found[hit], return_inverse=True)
             sequence, carries = _sequences(self.model, paths, rows_found, 3)
             planes[hit], with_faces[hit] = sequence[at.reshape(-1)], carries[at.reshape(-1)]
-            rows, cols = np.nonzero(counted)
+            # The waves of the terms counted, and of those on the lit side whose path is
+            # not found, which a path over two edges may count (_plane_twins).
+            rows, cols = np.nonzero(counted | (lit & (found < 0)))
             # On a way with edges in a row (_in_line), a face along the way has its
             # reflection on its boundary too: one wave with the incident wave.
             along = np.zeros_like(counted)
@@ -2468,6 +2470,8 @@ class EdgeDiffraction:
             keys[alone] = clusters.private(int(alone.sum()))
             term_keys = np.full(counted.shape, _NO_WAVE, dtype=np.int64)
             term_keys[rows, cols] = keys
+            mine = counted[rows, cols]
+            rows, cols, keys = rows[mine], cols[mine], keys[mine]
             clusters.add(start + rows, keys, kept[rows, cols] * carried[rows, cols], distance[rows])
             clusters.add(
                 start + np.arange(len(edge)),
@@ -2500,6 +2504,7 @@ class EdgeDiffraction:
             "c": c,
             "waves": waves,
             "counted": counted,
+            "lit": lit,
             "factors": factors,
             "keys": term_keys,
             "kept": kept,
@@ -2914,12 +2919,20 @@ class EdgeDiffraction:
         # once then (_in_front), and this one is left out.
         # In the coherent bands all the waves the path carries add in pressure, and add
         # to the paths over one edge in the impulse response.
-        exact = ((np.abs(angle1[:, 0]) <= _ON_BOUNDARY) & leave.any(axis=1)) | (
-            (np.abs(angle2[:, 0]) <= _ON_BOUNDARY) & graze.any(axis=1)
+        exact1 = (np.abs(angle1[:, 0]) <= _ON_BOUNDARY) & leave.any(axis=1)
+        exact2 = (np.abs(angle2[:, 0]) <= _ON_BOUNDARY) & graze.any(axis=1)
+        solid = (n1 < 2.0 - 1e-9) & (n2 < 2.0 - 1e-9)
+        twin, twin_wave, partner, partner_wave = _plane_twins(
+            single, coupled & solid, exact1, exact2, has1, has2, leave, graze
         )
+        exact = (exact1 | exact2) & (twin < 0)
         carried = counted & ~(lit1[:, :, None] & lit2[:, None, :] & exact[:, None, None])
         pressure = np.zeros((paths, *self.wavenumber.shape), dtype=complex)
         np.add.at(pressure, ways, (waves * carried[..., None, None]).sum(axis=(1, 2)))
+        twins = np.flatnonzero(twin >= 0)
+        if len(twins):
+            twin_terms = single["waves"][twin[twins], twin_wave[twins]]
+            np.add.at(pressure, ways[twins], twin_terms)
         energy = np.zeros((paths, self.wavenumber.shape[0]))
         energy[:, : self.coherent] = np.mean(np.abs(pressure[:, : self.coherent]) ** 2, axis=2)
         if clusters is not None:
@@ -2983,6 +2996,21 @@ class EdgeDiffraction:
                     ),
                     np.sqrt(np.maximum(1.0 - kept_alone**2, 0.0)) * lone_term,
                     distance[stands],
+                )
+            if len(twins):
+                other = (partner[twins], partner_wave[twins])
+                kept_twin = single["kept"][other]
+                clusters.add(
+                    rows[twins],
+                    single["keys"][other],
+                    kept_twin * twin_terms[:, late],
+                    distance[twins],
+                )
+                clusters.add(
+                    rows[twins],
+                    clusters.diffracted(self._mirror(off1[0][twins]), self._mirror(off2[0][twins])),
+                    np.sqrt(np.maximum(1.0 - kept_twin**2, 0.0)) * twin_terms[:, late],
+                    distance[twins],
                 )
             for i in range(3):
                 for j in range(3):
@@ -3438,6 +3466,33 @@ def _along_one_plane(model, edges: Edges, e1, e2, leave, graze) -> np.ndarray:
 
     same = np.abs((normal(e1, leave) * normal(e2, graze)).sum(axis=1)) > 1.0 - 1e-9
     return leave.any(axis=1) & graze.any(axis=1) & same
+
+
+def _plane_twins(single, coupled, exact1, exact2, has1, has2, leave, graze):
+    """(C,) the path over one edge alone (-1 for none) whose term of the reflection off
+    the face along which a path over two coupled edges runs that path counts, and
+    (C,) the path over the other edge alone whose term of that reflection on its dark
+    side it takes back, with each term's wave (1 or 2, as in :func:`_waves`)."""
+    count = len(coupled)
+    twin, partner = np.full(count, -1, dtype=np.int64), np.full(count, -1, dtype=np.int64)
+    wave, partner_wave = np.zeros(count, dtype=np.int64), np.zeros(count, dtype=np.int64)
+    if single is None:
+        return twin, wave, partner, partner_wave
+    first = coupled & exact1 & ~exact2 & (has1[:, 0] >= 0) & (has2[:, 0] >= 0)
+    second = coupled & exact2 & ~exact1 & (has1[:, 0] >= 0) & (has2[:, 0] >= 0)
+    at_leave, at_graze = np.where(leave[:, 0], 1, 2), np.where(graze[:, 0], 1, 2)
+    twin[first], wave[first] = has1[first, 0], at_graze[first]
+    partner[first], partner_wave[first] = has2[first, 0], at_leave[first]
+    twin[second], wave[second] = has2[second, 0], at_leave[second]
+    partner[second], partner_wave[second] = has1[second, 0], at_graze[second]
+    rows = np.flatnonzero(twin >= 0)
+    term, other = (twin[rows], wave[rows]), (partner[rows], partner_wave[rows])
+    ok = single["lit"][term] & ~single["counted"][term]
+    ok &= ~single["lit"][other] & single["counted"][other]
+    if single["keys"] is not None:
+        ok &= single["keys"][other] != _NO_WAVE
+    twin[rows[~ok]], partner[rows[~ok]] = -1, -1
+    return twin, wave, partner, partner_wave
 
 
 def _lone_reflections(single, coupled, lit1, lit2, has1, has2, leave, graze):
