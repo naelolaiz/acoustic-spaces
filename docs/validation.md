@@ -1075,7 +1075,7 @@ With the block's faces absorbing 0.02 the engine's level is below its own for th
 block by the loss of the Weyl-van der Pol ground wave along the top, the magnitude of
 F(w) worked out by hand (0.01 dB at 63 Hz over 0.3 m to 0.43 dB at 8 kHz over 3 m),
 within 0.03 dB in every band, in energy and in pressure. Against BTM for the rigid block
-it is then within 1.74 dB, and within 0.64 dB at 63 and 125 Hz in pressure.
+it is then within 0.52 dB, and within 0.19 dB at 63 and 125 Hz in pressure.
 
 The levels themselves run from -9 dB at 63 Hz to -42 dB at 8 kHz. Adding its waves in
 energy, the engine is low: up to 1.9 dB at 63 Hz where the edges are close together, as
@@ -1109,8 +1109,8 @@ issues](#known-issues)). In the 63 and 125 Hz bands the engine adds them in pres
 default (`simulation.early.coherent_max_band_hz`, see
 [Simulation](simulation.md#low-frequencies-early-reflections-in-pressure)), the four
 terms of each coefficient and the paths' waves with their phases, and there it is within
-0.05 dB of BTM over the thin screen, 0.08 dB at the shadow boundaries and 0.25 dB over
-two edges, but for the 0.3 m block in line (0.6 dB):
+0.05 dB of BTM over the thin screen, 0.08 dB at the shadow boundaries and 0.22 dB over
+two edges:
 
 | engine in pressure - BTM (dB) | 63 | 125 |
 |---|---:|---:|
@@ -4197,11 +4197,11 @@ x = 10 m:
 
 | rows | cases | march alone | the solver | simulation, `second_order` | simulation, `first_order` |
 |---|---|---|---|---|---|
-| free space, up to 6° | 52 | -1.96 to -0.03 | -0.38 to +0.18 | -20.60 to +6.42 | -21.72 to +14.18, or no sound |
-| free space, 22° down to the listener | 8 | -2.26 to -0.88 | -0.16 to +0.14 | -20.57 to +0.14 | -1.58 to +7.63 |
-| roofs and one screen on a ground, up to 6° | 16 | -1.66 to -0.28 | -0.50 to +0.65 | -10.63 to +1.74 | -11.79 to +7.68 |
-| the same, 13 to 24° up from the source | 8 | -2.70 to -1.43 | -0.74 to +0.41 | -6.22 to +5.37 | -0.93 to +7.73, or no sound |
-| the same, 42° down to the listener | 12 | -5.29 to -2.19 | -0.71 to +1.24 | -4.69 to +7.35 | -1.94 to +7.77, or no sound |
+| free space, up to 6° | 52 | -1.96 to -0.03 | -0.38 to +0.18 | -21.66 to +8.70 | -21.72 to +14.18, or no sound |
+| free space, 22° down to the listener | 8 | -2.26 to -0.88 | -0.16 to +0.14 | -20.84 to +0.14 | -1.58 to +7.63 |
+| roofs and one screen on a ground, up to 6° | 16 | -1.66 to -0.28 | -0.50 to +0.65 | -10.73 to +2.00 | -11.79 to +7.68 |
+| the same, 13 to 24° up from the source | 8 | -2.70 to -1.43 | -0.74 to +0.41 | -6.22 to +5.29 | -0.93 to +7.73, or no sound |
+| the same, 42° down to the listener | 12 | -5.29 to -2.19 | -0.71 to +1.24 | -4.69 to +7.33 | -1.94 to +7.77, or no sound |
 | three screens on a ground, up to 6° | 4 | -3.53 to -1.10 | -1.26 to +0.07 | -11.24 to +2.48 | -3.27 to +5.63 |
 | three screens on a ground, 24° | 2 | -6.19 to -2.90 | -2.55 to -0.30 | -1.97 to +3.86 | +3.76 to +5.81, or no sound |
 | three screens on a ground, 42° | 3 | -9.20 to -4.06 | -3.42 to -0.09 | -2.65 to +4.15 | +2.39 to +7.45, or no sound |
@@ -4231,7 +4231,7 @@ listener, which the solver takes as a strip, is within 0.42 dB at 1.1 m and 0.50
 at 0.1 and 0.3 m, where the simulation's paths over its top are up to 3.43 dB off:
 see the barriers lower than a wavelength below. The simulation's two ways round give
 the same level within 0.05 dB in 271 of the 298 runs (each case with `second_order` and
-`first_order`); the others differ by up to 5.39 dB with `second_order` (two roofs 2 m
+`first_order`); the others differ by up to 6.28 dB with `second_order` (two roofs 2 m
 apart, the source 0.5 m above their tops and the listener 0.5 m below) and 20.61 dB with
 `first_order` (two roofs side by side, the second 0.2 m higher, both ends 0.21 m above
 the first), which is not traced.
@@ -4250,9 +4250,9 @@ the edges alone:
 | row | cases | `rows: solver` | `rows: edges` |
 |---|---|---|---|
 | one screen | 9 | -0.15 to +0.47 | -0.87 to +0.54 |
-| one roof 10 m wide | 9 | -0.16 to +0.14 | -3.81 to +3.37 |
-| a roof 9 m wide and a screen 1 m past it | 9 | -0.60 to +1.23 | -6.22 to +4.42 |
-| two roofs 4 m wide, 2 m apart | 9 | -0.74 to +0.64 | -10.63 to +7.35 |
+| one roof 10 m wide | 9 | -0.16 to +0.14 | -3.82 to +3.35 |
+| a roof 9 m wide and a screen 1 m past it | 9 | -0.60 to +1.23 | -6.22 to +4.40 |
+| two roofs 4 m wide, 2 m apart | 9 | -0.74 to +0.64 | -10.73 to +7.33 |
 | three screens | 9 | -3.42 to +0.07 | -11.30 to +4.15 |
 
 The simulation gives the solver the early paths' eight frequencies in each octave band,
