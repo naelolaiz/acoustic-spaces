@@ -1062,12 +1062,12 @@ edges and obliquely (the second from (-6, -2, -0.3) to (w + 2, 3, -4)):
 
 | over two edges, engine - BTM (dB) | 63 | 125 | 250 | 500 | 1000 | 2000 | 4000 | 8000 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| block 0.3 m, (-3, 0, -1) to (3.3, 0, -1.5) | -1.72 | -1.26 | -0.67 | -0.15 | +0.19 | +0.29 | +0.23 | +0.13 |
-| block 0.3 m, oblique | -0.65 | -0.31 | -0.19 | -0.16 | -0.14 | -0.10 | -0.07 | -0.08 |
-| block 1 m, (-3, 0, -1) to (4, 0, -1.5) | -0.56 | -0.28 | -0.04 | +0.12 | +0.16 | +0.12 | +0.06 | +0.03 |
-| block 1 m, oblique | -0.38 | -0.28 | -0.19 | -0.13 | -0.08 | -0.06 | -0.05 | -0.03 |
-| block 3 m, (-3, 0, -1) to (6, 0, -1.5) | -0.21 | -0.07 | +0.01 | +0.05 | +0.04 | +0.02 | +0.01 | +0.00 |
-| block 3 m, oblique | -0.28 | -0.20 | -0.13 | -0.09 | -0.06 | -0.04 | -0.02 | -0.03 |
+| block 0.3 m, (-3, 0, -1) to (3.3, 0, -1.5) | -0.28 | -0.16 | -0.07 | -0.02 | -0.00 | +0.00 | -0.01 | -0.00 |
+| block 0.3 m, oblique | -0.49 | -0.26 | -0.20 | -0.19 | -0.15 | -0.10 | -0.05 | -0.06 |
+| block 1 m, (-3, 0, -1) to (4, 0, -1.5) | -0.22 | -0.12 | -0.05 | -0.02 | -0.01 | -0.00 | -0.01 | +0.00 |
+| block 1 m, oblique | -0.35 | -0.27 | -0.20 | -0.14 | -0.09 | -0.06 | -0.04 | -0.03 |
+| block 3 m, (-3, 0, -1) to (6, 0, -1.5) | -0.17 | -0.08 | -0.04 | -0.01 | -0.01 | -0.01 | -0.00 | -0.00 |
+| block 3 m, oblique | -0.26 | -0.19 | -0.13 | -0.09 | -0.06 | -0.04 | -0.02 | -0.03 |
 | two screens 1 m apart | -1.86 | -1.23 | -0.74 | -0.37 | -0.12 | -0.00 | +0.01 | +0.01 |
 | two screens 2 m apart, the second 0.4 m higher | -1.30 | -0.92 | -0.65 | -0.44 | -0.30 | -0.18 | -0.11 | -0.05 |
 
@@ -1123,12 +1123,12 @@ two edges, but for the 0.3 m block in line (0.6 dB):
 | right-angled corner, 10.5° into the shadow (`early_paths`) | +0.06 | +0.03 |
 | wedge open over 225°, on the shadow boundary (`early_paths`) | +0.02 | -0.01 |
 | wedge open over 225°, 10.5° into the shadow (`early_paths`) | +0.08 | +0.03 |
-| block 0.3 m, in line | -0.61 | -0.50 |
-| block 0.3 m, oblique | +0.12 | +0.24 |
-| block 1 m, in line | +0.11 | +0.11 |
-| block 1 m, oblique | +0.13 | +0.06 |
-| block 3 m, in line | +0.22 | +0.16 |
-| block 3 m, oblique | +0.08 | +0.04 |
+| block 0.3 m, in line | +0.21 | +0.12 |
+| block 0.3 m, oblique | -0.01 | +0.12 |
+| block 1 m, in line | +0.22 | +0.12 |
+| block 1 m, oblique | +0.07 | +0.03 |
+| block 3 m, in line | +0.19 | +0.11 |
+| block 3 m, oblique | +0.07 | +0.03 |
 | two screens 1 m apart | -0.11 | -0.13 |
 | two screens 2 m apart, the second 0.4 m higher | +0.03 | -0.01 |
 
@@ -1188,8 +1188,8 @@ tracing by default (image sources give the same but over the strip 0.5 m wide: +
 | ending 0.25 m short of it | -3.95 | -3.78 | +2.23 | -4.86 |
 | ending 0.99 m short of it | +1.23 | -2.30 | +2.79 | +2.55 |
 | a strip 0.5 m wide round it | +0.04 | -0.26 | -1.74 | -3.20 |
-| a strip 1 m wide round it | +3.67 | -2.57 | +0.25 | -0.39 |
-| a strip 2 m wide round it | +2.85 | -0.69 | -0.28 | +1.18 |
+| a strip 1 m wide round it | +3.39 | -2.71 | +0.19 | -0.40 |
+| a strip 2 m wide round it | +2.79 | -0.66 | -0.28 | +1.18 |
 
 Under the whole ceiling the engine is 1.4 to 5.2 dB high: each of the two terms is found
 with the other's leg straight, and their product is not the path over both by way of the
@@ -1201,6 +1201,55 @@ followed. Over these ten cases the engine is 2.2 dB from the waves on average an
 at most; with the product taken whole wherever the ceiling held its point it was 2.8 dB
 on average and 8.9 dB at most, and the step 6.7 to 11.7 dB.
 
+Over a thin slab (a desk screen, a door leaf or a pane drawn with its thickness) the two
+corners of the top are close together against the wavelength, each in the other's
+transition zone. The path over both takes each pair of their terms together, by the
+uniform double transition function of two edges along a face they share, and over a
+slab thinner than 10 cm `first_order` and `direct` take it too. `--thin-slabs` checks
+it against the same wave calculation with 1 cm cells (`validation/thin_slabs_wave.json`):
+a rigid block 1 to 30 cm wide, its top at z = 0, the source 3 m before it and the
+listener 3 m past it, in line with it (the table) and 2 and 4 m along its edges; in its
+shadow, and in sight of each other over the top, both above its plane or on either side
+of it. `second_order`, by default:
+
+| over a thin slab, engine - waves (dB) | 63 | 125 | 250 | 500 |
+|---|---:|---:|---:|---:|
+| 1 cm, the source 1 m and the listener 1.5 m below the top, waves -8.3 to -15.6 dB | -0.19 | -0.24 | -0.39 | -0.31 |
+| 2 cm | -0.15 | -0.19 | -0.35 | -0.18 |
+| 3 cm | -0.13 | -0.16 | -0.30 | -0.13 |
+| 5 cm | -0.08 | -0.11 | -0.22 | -0.02 |
+| 10 cm | -0.00 | +0.01 | -0.10 | -0.02 |
+| 30 cm, waves -9.0 to -16.8 dB | +0.19 | +0.20 | -0.01 | -0.05 |
+| 3 cm, both 0.3 m above, waves -2.3 to -3.3 dB | +0.11 | +0.08 | -0.19 | +0.03 |
+| 3 cm, 0.5 and 0.05 m above | +0.11 | +0.09 | +0.04 | +0.03 |
+| 3 cm, 0.3 m above and 0.3 m below, waves -4.2 to -5.4 dB | -0.24 | -0.14 | -0.46 | -0.36 |
+| 3 cm, 0.05 m above and 1 m below | -0.18 | -0.12 | -0.33 | -0.20 |
+| 10 cm, both 0.3 m above | +0.07 | -0.01 | -0.20 | -0.25 |
+| 10 cm, 0.5 and 0.05 m above | +0.05 | -0.02 | +0.01 | +0.10 |
+| 10 cm, 0.3 m above and 0.3 m below | -0.15 | -0.04 | -0.37 | -0.28 |
+| 10 cm, 0.05 m above and 1 m below | -0.09 | -0.00 | -0.18 | -0.10 |
+| 30 cm, both 0.3 m above | -0.12 | -0.17 | -0.41 | -0.37 |
+| 30 cm, 0.5 and 0.05 m above | -0.10 | -0.16 | -0.19 | -0.11 |
+| 30 cm, 0.3 m above and 0.3 m below | -0.01 | +0.06 | -0.46 | -0.36 |
+| 30 cm, 0.05 m above and 1 m below | +0.08 | +0.15 | -0.14 | -0.19 |
+
+At all 54 positions the engine is within 0.27 dB of the waves with every band in
+pressure, and within 0.52 dB by default, which adds the paths in energy from 250 Hz up.
+`first_order` and `direct` give the same over the slabs thinner than 10 cm; over the
+thicker ones they have no path over both corners, as over a thick wall (see [Known
+issues](#known-issues)). Against a thin screen in the slab's middle, in the engine by
+default, the slab in its shadow is lower by more as it thickens and as the frequency
+rises, and in sight it is within 0.47 dB of it up to 500 Hz and 0.77 dB in every band:
+
+| over a thin slab in its shadow, engine - thin screen (dB) | 63 | 125 | 250 | 500 | 1000 | 2000 | 4000 | 8000 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 cm | -0.27 | -0.31 | -0.39 | -0.41 | -0.44 | -0.51 | -0.65 | -0.89 |
+| 2 cm | -0.28 | -0.33 | -0.41 | -0.46 | -0.53 | -0.66 | -0.90 | -1.30 |
+| 3 cm | -0.29 | -0.35 | -0.44 | -0.51 | -0.61 | -0.80 | -1.12 | -1.65 |
+| 5 cm | -0.32 | -0.39 | -0.50 | -0.60 | -0.77 | -1.04 | -1.50 | -2.23 |
+| 10 cm | -0.38 | -0.48 | -0.63 | -0.81 | -1.09 | -1.54 | -2.26 | -3.37 |
+| 30 cm | -0.59 | -0.79 | -1.07 | -1.45 | -2.03 | -2.93 | -4.29 | -6.20 |
+
 A thin strip 2 m wide (a screen from z = -2 m to its top at z = 0), the source and the
 listener in its shadow on either side: the paths over its top and its foot run along the
 strip, along each of its faces, each way with half the coefficient at grazing incidence,
@@ -1211,11 +1260,11 @@ Hz as by default) against BTM:
 
 | a thin strip, engine - BTM (dB) | 63 | 125 | 250 | 500 |
 |---|---:|---:|---:|---:|
-| (-3, 0, -0.5) to (3, 0, -1.5), BTM -0.1 to -8.0 dB | +0.03 | +0.02 | -0.25 | -0.07 |
+| (-3, 0, -0.5) to (3, 0, -1.5), BTM -0.1 to -8.0 dB | +0.02 | +0.02 | -0.22 | -0.08 |
 | the same, `first_order` | -1.27 | +0.20 | -0.28 | -0.07 |
-| (-2, 0, -1) to (4, 0, -1.2), BTM -0.1 to -9.2 dB | +0.02 | +0.02 | -0.27 | -0.13 |
+| (-2, 0, -1) to (4, 0, -1.2), BTM -0.1 to -9.2 dB | +0.01 | +0.02 | -0.22 | -0.10 |
 | the same, `first_order` | -1.39 | +0.40 | -0.31 | -0.15 |
-| (-1, 0, -0.3) to (1.5, 0, -1.9), BTM -1.2 to -8.7 dB | +0.11 | +0.01 | -0.03 | -0.14 |
+| (-1, 0, -0.3) to (1.5, 0, -1.9), BTM -1.2 to -8.7 dB | +0.12 | +0.01 | -0.14 | -0.10 |
 | the same, `first_order` | -0.46 | -0.82 | +0.17 | -0.18 |
 
 A strip like it in free space, 1, 2 or 4 m high, with the source 5 m before it and 0.5 m
@@ -6359,37 +6408,24 @@ Results:
   with them 4 m apart, and up to 3.9 dB low at 250 Hz just below two tops 1 m apart, as
   BTM's second order is low by up to 2.4 dB (see [Edge diffraction against the exact
   solution](#edge-diffraction-against-the-exact-solution)). The
-  corners of one block or wall, joined by a face, are not affected, but where the face
-  is narrow against the wavelength (the next item).
+  two corners of a block, a wall or a thin slab, joined by a face the way runs along,
+  are taken together and not affected.
 - **Thin slabs.** A desk screen, a door leaf or a pane drawn with its thickness is a slab
   whose top and ends are faces narrow against the wavelength, each between two corners
-  that bend sound. Sound bends over such a slab nearly as over a thin screen, but
-  `first_order` and `direct` have no path over both corners, and `second_order`'s path
-  takes the second corner's distance parameter from the first corner's wave, which
-  shrinks with the face's width: the thinner the slab, the lower the path. Over the
-  rigid block of [Edge diffraction against the exact
-  solution](#edge-diffraction-against-the-exact-solution), the source and the listener
-  in line with it, in a one-off check against a thin screen in its middle (BTM, first
-  order), with the paths in energy:
-
-  | over a block, `second_order` - thin screen (dB) | 63 | 125 | 250 | 500 | 1000 | 2000 | 4000 | 8000 |
-  |---|---:|---:|---:|---:|---:|---:|---:|---:|
-  | 1 cm wide | -11.4 | -9.7 | -7.8 | -5.8 | -4.4 | -3.3 | -2.2 | -1.4 |
-  | 3 cm wide | -7.4 | -5.9 | -4.6 | -3.7 | -2.6 | -1.8 | -1.3 | -1.4 |
-  | 10 cm wide | -3.9 | -3.4 | -2.8 | -2.0 | -1.5 | -1.4 | -1.9 | -3.1 |
-  | 30 cm wide | -2.5 | -2.2 | -1.8 | -1.6 | -1.9 | -2.7 | -4.1 | -6.1 |
-
-  In pressure, the default at 63 and 125 Hz, it is 8.9 and 7.4 dB low over the 1 cm
-  block, 5.3 and 4.1 dB over the 3 cm one and 2.3 and 2.2 dB over the 10 cm one. BTM's
-  second order puts the blocks 3, 10 and 30 cm wide within 0.6, 1.1 and 2.1 dB of the
-  thin screen up to 1 kHz, a thicker block screening more as the frequency rises. In
-  an office 10 x 8 x 3 m with an absorbing ceiling, a desk screen 1.6 m wide and 1.4 m
+  that bend sound. Sound bends over such a slab nearly as over a thin screen (see [Edge
+  diffraction against the exact
+  solution](#edge-diffraction-against-the-exact-solution)), but the path over both
+  corners reflects nowhere, where a thin screen drawn as one face has the paths over its
+  edge that reflect off the floor, the walls or the ceiling before or after it. In an
+  office 10 x 8 x 3 m with an absorbing ceiling, a desk screen 1.6 m wide and 1.4 m
   high (absorbing 0.2 at 63 Hz to 0.9 from 500 Hz) between a talker and a listener 1 m
-  either side of it, drawn 3 cm thick rather than as one face, gave a G 1.3, 2.9, 1.8,
-  1.4, 1.1, 0.75, 0.55 and 0.40 dB lower from 63 Hz to 8 kHz and a C50 2.9, 4.3, 2.4,
-  2.0, 1.6, 1.1, 0.8 and 0.5 dB lower, with the default settings (one-off check).
-  Thin elements drawn as one face are not affected, and the scene's warnings name the
-  faces narrower than 10 cm between two corners that bend sound.
+  either side of it, drawn 3 cm thick rather than as one face, gave a G 0.43 dB higher at
+  63 Hz and 0.46, 0.67, 0.32, 0.50, 0.51, 0.51 and 0.45 dB lower from 125 Hz to 8 kHz,
+  and a C50 1.06 dB higher at 63 Hz and 0.86, 0.81, 0.55, 0.72, 0.66, 0.56 and 0.28 dB
+  lower, with the default settings (one-off check). With `first_order` and `direct` a
+  slab 10 cm thick or more has no path over both corners, as a thick wall. Thin elements
+  drawn as one face are not affected, and the scene's warnings name the faces narrower
+  than 10 cm between two corners that bend sound.
 - **Absorbing faces near grazing incidence.** In the bands that add in pressure a
   reflection off a face with an absorption coefficient takes the phase of the plane
   wave's factor, whatever the face's size, and near grazing that phase is turned over:
