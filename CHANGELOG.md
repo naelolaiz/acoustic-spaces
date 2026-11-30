@@ -399,6 +399,15 @@
   apart, now 2.2 dB (0.12 dB on average, was 0.26). In first order an edge in line with
   a face along the way took a row one way and none the other: over a grid round prisms
   up to 0.34 dB apart, now 0.17 dB.
+- Fixed (results change): sound over two parallel edges whose way runs along a face of
+  each in one plane (the top or the end of a thin slab, the top of a thick wall or of a
+  roof) takes each pair of their terms by the uniform double transition function, with
+  `second_order`; `first_order` and `direct` bend the direct sound over the corners of
+  slabs thinner than 10 cm too. Over a slab 1 to 30 cm thick the level is within
+  0.24 dB of a wave calculation (it was 3 to 15 dB low, and missing with `first_order`
+  and `direct`); over one roof within 0.04 dB of `validation/rows.py`'s (was 0.67 dB);
+  over rows of several roofs, which paths over two edges at most do not add up to, up
+  to 2.3 dB further off than before.
 
 **Tests and CI**
 
