@@ -2818,8 +2818,8 @@ class EdgeDiffraction:
             share1[shares[0][0]] = shares[0][1]
             share2[shares[1][0]] = shares[1][1]
             waves[rows] = _coupled_waves(
-                (n1[rows], phi_21[rows], phi_s1[rows], own1, lit1[rows], leave[rows]),
-                (n2[rows], phi_r2[rows], phi_12[rows], own2, lit2[rows], graze[rows]),
+                (n1[rows], phi_21[rows], phi_s1[rows], own1, lit1[rows]),
+                (n2[rows], phi_r2[rows], phi_12[rows], own2, lit2[rows]),
                 np.sqrt(r0 * r2 / ((r0 + r1) * (r2 + r1)))[rows],
                 _term_factors(factors1[rows], share1[rows]),
                 _term_factors(factors2[rows], share2[rows]),
@@ -3394,26 +3394,17 @@ def _by_wave(terms: np.ndarray, axis: int) -> np.ndarray:
 
 def _transition_terms(n, phi, phi_source, kl, lit):
     """For coupled edges (:func:`_coupled_waves`): each of the four terms' argument
-    a = sqrt(2 kL) |sin(eps / 2)| (C, 4, B, M), its cotangent times a, which is
-    n sqrt(2 kL) sgn(eps) on its boundary (C, 4, B, M), and sgn(eps) (C, 4), on the
-    boundary the side ``lit`` (C, 3) gives."""
+    a = sqrt(2 kL) |sin(eps / 2)| and its cotangent times a, n sqrt(2 kL) sgn(eps) on its
+    boundary, on the side ``lit`` (C, 3) gives there; both (C, 4, B, M)."""
     eps = _term_angles(n, phi, phi_source)
     side = np.where(lit[:, _TERM_WAVE], 1.0, -1.0)
     near = np.abs(eps) < _ON_BOUNDARY
-    sign = np.where(near, side, np.sign(eps))
     root = np.sqrt(2.0 * kl)[:, None]  # (C, 1, B, M)
     arg = root * np.abs(np.sin(0.5 * eps))[..., None, None]
     with np.errstate(divide="ignore", invalid="ignore"):
         cot = arg / np.tan(eps / (2.0 * n[:, None]))[..., None, None]
     limit = n[:, None, None, None] * root * side[..., None, None]
-    cot = np.where(near[..., None, None], limit, cot)
-    return arg, cot, sign
-
-
-#: How each term's angle from its boundary turns with the direction of the wave from
-#: one coupled edge to the other (:func:`_coupled_waves`): the first edge's terms against
-#: it, the second's with it, both measured round from the face they share.
-_COUPLING = np.array([1.0, -1.0, 1.0, -1.0])
+    return arg, np.where(near[..., None, None], limit, cot)
 
 
 def _coupled_waves(first, second, w, factors1, factors2) -> np.ndarray:
@@ -3422,34 +3413,30 @@ def _coupled_waves(first, second, w, factors1, factors2) -> np.ndarray:
     other along a face of both in one plane (:func:`_along_one_plane`): each term p of the
     first edge with each term q of the second by
 
-        cot_p cot_q T(a_p, b_q, s_pq w)
+        cot_p cot_q (T(a_p, b_q, w) + T(a_p, b_q, -w)) / 2
 
     with T the double transition function (:func:`double_transition`), a_p and b_q the
     terms' arguments at the edges' own distance parameters (the source's wave at the
     first, the first edge's at the second) and w = sqrt(r0 r2 / ((r0 + l)(r2 + l))) the
     coupling over the way l between them, r0 and r2 the source's and the listener's
-    distances from them. s_pq = +1 where the direction from the first edge to the second
-    lies between the two terms' poles, or -1 (as the poles lie on the same side of it):
-    a term's pole lies on the side its angle from the boundary turns towards as that
-    direction turns (_COUPLING, turned over where the shared face is face n of the edge's
-    frame), the side the term's sign of eps says. With w = 0 each pair is the product of
-    the edges' terms (:func:`wedge_terms`). ``first`` and ``second`` are each edge's n,
-    the angles of the way out and of the way in round it (to the second edge and from
-    the source at the first, to the listener and from the first edge at the second), kL
-    (C, B, M), the sides of its waves (C, 3) and the faces the path runs along (C, 2);
-    ``factors1`` and ``factors2`` (C, 4, B, M) multiply the terms
-    (:func:`_term_factors`)."""
-    n1, phi_1, phi_s, kl1, lit1, leave = first
-    n2, phi_l, phi_2, kl2, lit2, graze = second
-    a, cot_a, sign_a = _transition_terms(n1, phi_1, phi_s, kl1, lit1)
-    b, cot_b, sign_b = _transition_terms(n2, phi_l, phi_2, kl2, lit2)
-    pole1 = -_COUPLING * np.where(leave[:, :1], 1.0, -1.0) * sign_a
-    pole2 = _COUPLING * np.where(graze[:, :1], 1.0, -1.0) * sign_b
-    coupling = (pole1[:, :, None] * pole2[:, None, :] * w[:, None, None])[..., None, None]
+    distances from them. Each pair's T takes +w where the direction from one edge to the
+    other lies between the two terms' poles and -w where it does not; along the face, at
+    the first edge, the terms come in pairs alike but for the side of their poles (the
+    incident wave's and that of the reflection off the face), so the path is the same
+    with the mean of the two for every pair, which is the same both ways round term by
+    term. With w = 0 each pair is the product of the edges' terms (:func:`wedge_terms`).
+    ``first`` and ``second`` are each edge's n, the angles of the way out and of the way
+    in round it (to the second edge and from the source at the first, to the listener and
+    from the first edge at the second), kL (C, B, M) and the sides of its waves (C, 3);
+    ``factors1`` and ``factors2`` (C, 4, B, M) multiply the terms (:func:`_term_factors`)."""
+    a, cot_a = _transition_terms(*first)
+    b, cot_b = _transition_terms(*second)
+    a, b = a[:, :, None], b[:, None, :]
+    w = w[:, None, None, None, None]
     pairs = (
         (cot_a * factors1)[:, :, None]
         * (cot_b * factors2)[:, None, :]
-        * double_transition(a[:, :, None], b[:, None, :], coupling)
+        * (0.5 * (double_transition(a, b, w) + double_transition(a, b, -w)))
     )
     return _by_wave(_by_wave(pairs, 1), 2)
 
