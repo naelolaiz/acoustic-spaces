@@ -1281,12 +1281,16 @@ def double_transition(a: np.ndarray, b: np.ndarray, w: np.ndarray) -> np.ndarray
     transition functions, F(a^2) F(b^2) (:func:`transition`); as the edges close in
     (w -> 1) it tends to (a F(b^2) + b F(a^2)) / (a + b), one edge's. In closed form,
     with c = sqrt(1 - w^2), T = 2 pi j a b (G(b, (a + w b) / c) + G(a, (b + w a) / c)) / c
-    and G :func:`_pole_tail`; divided by a b it has no zero on the edges' boundaries."""
+    and G :func:`_pole_tail`; divided by a b it has no zero on the edges' boundaries.
+    On both boundaries at once (a = b = 0) it is 2 j (pi - arccos w) / c, the limit
+    from any direction, where each G alone jumps."""
     a, b, w = np.broadcast_arrays(
         np.asarray(a, dtype=float), np.asarray(b, dtype=float), np.asarray(w, dtype=float)
     )
     c = np.sqrt(np.maximum(1.0 - w * w, 1e-18))
-    return 2j * np.pi / c * (_pole_tail(b, (a + w * b) / c) + _pole_tail(a, (b + w * a) / c))
+    out = 2j * np.pi / c * (_pole_tail(b, (a + w * b) / c) + _pole_tail(a, (b + w * a) / c))
+    both = (a == 0.0) & (b == 0.0)
+    return np.where(both, 2j * (np.pi - np.arccos(np.clip(w, -1.0, 1.0))) / c, out)
 
 
 def _cumulative(u: np.ndarray, boundary: np.ndarray | None = None) -> np.ndarray:
