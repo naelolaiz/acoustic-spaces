@@ -65,7 +65,7 @@ a slab, a slab's end, a strip) stand in each other's transition zones, the more 
 closer they are: there each pair of their terms takes the uniform double transition
 function (:func:`double_transition`) with each edge's own distance parameter, which
 tends to one edge's as the face narrows, so that over a slab whose top narrows to
-nothing the path tends to the thin screen's. With ``first_order`` and ``direct`` the
+nothing the level nears the thin screen's. With ``first_order`` and ``direct`` the
 direct sound bends over the two corners of a thin slab, a face narrower than
 :data:`THIN_SLAB_M` between them (:func:`thin_slab_corners`), in the same way. In the
 bands where the paths add in energy, each term splits at each edge as at one: near the
@@ -483,7 +483,7 @@ def thin_slabs(edges: Edges, width: float = THIN_SLAB_M) -> tuple[np.ndarray, np
 
 
 def thin_slab_corners(edges: Edges, width: float = THIN_SLAB_M) -> np.ndarray:
-    """(P, 2) the two corners (edges) of each face of :func:`thin_slabs`, both ways round:
+    """(2 P, 2) the two corners (edges) of each face of :func:`thin_slabs`, both ways round:
     the pairs of edges over which ``direct`` and ``first_order`` take the path over two
     edges in turn, as ``second_order`` does over any two."""
     edge = _thin_slab_corners(edges, width)[0].reshape(-1, 2)
@@ -2847,7 +2847,7 @@ class EdgeDiffraction:
         if len(rows):
             # Coupled edges: each term of the first edge with each of the second by
             # their double transition function, which tends to one edge's as they close
-            # in, so that over a slab whose top narrows to nothing the path tends to the
+            # in, so that over a slab whose top narrows to nothing the level nears the
             # thin screen's.
             share1, share2 = np.ones((len(e1), 4)), np.ones((len(e1), 4))
             share1[shares[0][0]] = shares[0][1]
@@ -3582,12 +3582,14 @@ def _coupled_waves(first, second, w, factors1, factors2) -> np.ndarray:
     terms' arguments at the edges' own distance parameters (the source's wave at the
     first, the first edge's at the second) and w = sqrt(r0 r2 / ((r0 + l)(r2 + l))) the
     coupling over the way l between them, r0 and r2 the source's and the listener's
-    distances from them. Each pair's T takes +w where the direction from one edge to the
-    other lies between the two terms' poles and -w where it does not; along the face, at
-    the first edge, the terms come in pairs alike but for the side of their poles (the
-    incident wave's and that of the reflection off the face), so the path is the same
-    with the mean of the two for every pair, which is the same both ways round term by
-    term. With w = 0 each pair is the product of the edges' terms (:func:`wedge_terms`).
+    distances from them. Each pair's T would take +w where the direction from one edge to
+    the other lies between the two terms' poles and -w where it does not; along the face,
+    at the first edge, the terms come in pairs alike but for the side of their poles (the
+    incident wave's and that of the reflection off the face), so over rigid faces the path
+    is the same with the mean of the two for every pair, which is the same both ways round
+    term by term, and every pair takes that mean (where the face absorbs, the two terms
+    of a pair differ by its factor). With w = 0 each pair is the product of the edges'
+    terms (:func:`wedge_terms`).
     ``first`` and ``second`` are each edge's n, the angles of the way out and of the way
     in round it (to the second edge and from the source at the first, to the listener and
     from the first edge at the second), kL (C, B, M) and the sides of its waves (C, 3);

@@ -403,11 +403,18 @@
   each in one plane (the top or the end of a thin slab, the top of a thick wall or of a
   roof) takes each pair of their terms by the uniform double transition function, with
   `second_order`; `first_order` and `direct` bend the direct sound over the corners of
-  slabs thinner than 10 cm too. Over a slab 1 to 30 cm thick the level is within
-  0.24 dB of a wave calculation (it was 3 to 15 dB low, and missing with `first_order`
-  and `direct`); over one roof within 0.04 dB of `validation/rows.py`'s (was 0.67 dB);
-  over rows of several roofs, which paths over two edges at most do not add up to, up
-  to 2.3 dB further off than before.
+  slabs thinner than 10 cm too. Over a rigid slab 1 to 30 cm thick, in its shadow and
+  in sight over it, the level is within 0.27 dB of a wave calculation in pressure and
+  0.52 dB by default (`validation/edge_diffraction.py --thin-slabs`); it was up to
+  9.2 dB low, and missing in the shadow with `first_order` and `direct`. Over slabs
+  whose faces absorb 0.5, with the source and the listener on either side of the top's
+  plane, it is within 0.75 dB of the wave solver's at 63 and 125 Hz (`--absorbing-slabs`;
+  it was 11 to 22 dB low); over a block 0.3 to 3 m wide within 0.49 dB of BTM (was
+  1.72 dB), with the source or the listener exactly in the top's plane as just above
+  it; over one roof within 0.04 dB of `validation/rows.py`'s (was 0.67 dB); over rows
+  of several roofs, which paths over two edges at most do not add up to, up to 2.3 dB
+  further off than before. The scene's warning about thin slabs says what is left: the
+  path over both corners reflects nowhere.
 
 **Tests and CI**
 

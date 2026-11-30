@@ -134,9 +134,10 @@ Edge diffraction:
   one of the four paths over it, 1.7 to 5.7 dB low from 500 Hz up.
 - [x] The path over the two corners of a thin slab (a desk screen, a door leaf or a pane
   drawn with its thickness), by the uniform double transition function of two edges
-  along a face they share, which tends to the thin screen as the slab thins, with
-  `first_order` and `direct` too: over a slab 1 to 30 cm thick within 0.24 dB of a wave
-  calculation, where it was 3 to 15 dB low (see
+  along a face they share, with `first_order` and `direct` too: over a rigid slab 1 to
+  30 cm thick within 0.27 dB of a wave calculation in pressure, where it was up to
+  9.2 dB low, and over absorbing slabs within 0.75 dB of the wave solver with the
+  source and the listener on either side of the top's plane (see
   [Edge diffraction against the exact solution](validation.md#edge-diffraction-against-the-exact-solution)).
 - [ ] The path over two edges that the source's wave passes in a row, with
   `first_order` and `direct` too: without it the level just over a flat roof or along

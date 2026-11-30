@@ -2176,7 +2176,7 @@ def test_a_flat_top_and_then_a_screen_exactly_in_its_plane(tmp_path: Path, coher
     # 3 mm above the plane there). The level is that 3 mm above the plane within 2 dB
     # (with the source and the listener swapped it is 2.1 to 5.4 dB lower: a known
     # issue). 3 mm above, the path over the top's two edges taken together is up to
-    # 1.5 dB above their cascade (towards the wave calculation's level over a roof and
+    # 1.7 dB above their cascade (towards the wave calculation's level over a roof and
     # then a screen, which the paths over the edges are 1.7 dB and more below,
     # validation/rows.py); exactly in the plane that path leaves out its wave on both
     # edges' boundaries, where the paths over one edge count once (1.9 dB at 125 Hz).

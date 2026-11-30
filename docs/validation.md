@@ -1250,6 +1250,37 @@ rises, and in sight it is within 0.47 dB of it up to 500 Hz and 0.77 dB in every
 | 10 cm | -0.38 | -0.48 | -0.63 | -0.81 | -1.09 | -1.54 | -2.26 | -3.37 |
 | 30 cm | -0.59 | -0.79 | -1.07 | -1.45 | -2.03 | -2.93 | -4.29 | -6.20 |
 
+Where the faces absorb, `--absorbing-slabs` checks the same paths against the engine's
+own wave solver in three dimensions (`validation/absorbing_slabs_wave.json`: 3.7 cm
+cells, the first 45 ms of the response, the squared ratio of its spectrum to the free
+field's averaged over the engine's frequencies in each band), at 63 and 125 Hz, by
+default: a block 15 cm, 30 cm or 1 m wide and 16 m long whose faces all absorb 0.5,
+closed 8 m below its top (open there in the engine, to which a closed block is a room),
+the source 3 m before it and the listener 3 m past it.
+
+| a block absorbing 0.5, `second_order` - wave solver (dB) | 63 | 125 |
+|---|---:|---:|
+| 15 cm, the source 0.3 m above the top's plane and the listener 0.3 m below, wave solver -4.6 and -5.2 dB | -0.28 | -0.24 |
+| the same, rigid | -0.13 | -0.02 |
+| the same, a screen absorbing 0.5 in the block's middle | -0.15 | -0.09 |
+| 30 cm, 0.3 m above and 0.3 m below | -0.19 | -0.32 |
+| 30 cm, 0.3 m below and 0.3 m above | -0.19 | -0.33 |
+| 30 cm, 5 cm above and 1 m below | +0.30 | +0.15 |
+| 30 cm, 1 m and 1.5 m below, wave solver -9.5 and -11.7 dB | -0.46 | +0.14 |
+| 1 m, 0.3 m above and 0.3 m below | -0.25 | -0.75 |
+| 30 cm, both 0.3 m above, wave solver -3.7 and -3.6 dB | -0.54 | -0.81 |
+| 1 m, both 0.3 m above | -1.07 | -1.21 |
+
+With the source and the listener on either side of the top's plane the engine is within
+0.33 dB of the wave solver over the blocks 15 and 30 cm wide, the same both ways round
+within 0.01 dB, and 0.75 dB low at 125 Hz over the 1 m one; in the shadow of the 30 cm
+block it is within 0.46 dB. In sight over the top, both 0.3 m above its plane, it is up
+to 0.81 dB low over the 30 cm block and 1.21 dB over the 1 m one: its reflection off
+the absorbing top takes the plane wave's factor near grazing, whatever the top's width
+(see [Known issues](#known-issues)): with the top of the 30 cm block alone absorbing,
+the engine's level is 0.44 and 0.68 dB below its level for the rigid block (a one-off
+check).
+
 A thin strip 2 m wide (a screen from z = -2 m to its top at z = 0), the source and the
 listener in its shadow on either side: the paths over its top and its foot run along the
 strip, along each of its faces, each way with half the coefficient at grazing incidence,

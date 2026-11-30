@@ -306,7 +306,7 @@ each octave band:
   [validation report](validation.md#known-issues)). Where the path runs along a face
   of both edges (a thick wall's or a slab's top), the two edges stand in each other's
   transition zones and their terms are taken together, so that over a slab whose top
-  narrows to nothing the path tends to the thin screen's.
+  narrows to nothing the level nears the thin screen's.
 - `direct`: only the direct sound, over one edge and over a thin slab's two corners.
 - `none`: specular paths only.
 
