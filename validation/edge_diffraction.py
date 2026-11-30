@@ -616,6 +616,129 @@ def close_screens(folder: Path) -> list[dict]:
     return out
 
 
+#: Thin rigid slabs against the wave calculation: a block from x = 0 to the width (m)
+#: with its top at z = 0, endless downwards, the source 3 m before it at the first
+#: height and the listener 3 m past it at the second, in line with it and moved
+#: :data:`THIN_SLAB_ALONG` m along its edges: in the shadow, and with the two in sight
+#: of each other over the top, above and below the top's plane.
+THIN_SLABS = (
+    *((width, -1.0, -1.5) for width in (0.01, 0.02, 0.03, 0.05, 0.1, 0.3)),
+    *(
+        (width, zs, zl)
+        for width in (0.03, 0.1, 0.3)
+        for zs, zl in ((0.3, 0.3), (0.5, 0.05), (0.3, -0.3), (0.05, -1.0))
+    ),
+)
+THIN_SLAB_ALONG = (0.0, 2.0, 4.0)
+#: The wave calculation's cell (m) for :data:`THIN_SLABS`: a slab a whole number of cells
+#: wide (a 2 cm cell gives the same within 0.1 dB where it can).
+THIN_SLAB_GRID_M = 0.01
+#: The wave calculation's levels for :data:`THIN_SLABS` (:func:`thin_slab_references`).
+THIN_SLABS_STORED = Path(__file__).with_name("thin_slabs_wave.json")
+
+
+def _slab_name(width: float, zs: float, zl: float) -> str:
+    return f"a slab {100 * width:g} cm thick, the source at {zs:g} m, the listener at {zl:g} m"
+
+
+def thin_slab_references() -> None:
+    """Runs the wave calculation for :data:`THIN_SLABS` and stores its levels in
+    :data:`THIN_SLABS_STORED`, with the places of its source's and listener's cells as
+    the engine's model has them, the listener's in line with the slab; a point
+    source's field from the run in two dimensions at each of :data:`THIN_SLAB_ALONG`."""
+    import rows  # the wave calculation; it imports this module
+
+    rows.GRID_M = h = THIN_SLAB_GRID_M
+    stored = {}
+    for width, zs, zl in THIN_SLABS:
+        started = time.time()
+        solids = [(0.0, width, -math.inf, 0.0)]
+        frame = dict(x_range=(-4.0, width + 4.0), z_range=(min(zs, zl) - 2.0, 2.0))
+        source, listener = (-3.0 + 0.5 * h, rows._cell(zs)), (width + 3.0 + 0.5 * h, rows._cell(zl))
+        # By reciprocity, from the listener's place.
+        traces, dt, at, heard = rows.fdtd(solids, listener, [source], **frame)
+        free = rows.fdtd([], listener, [source], **frame)[0]
+        distance = math.hypot(at[0] - heard[0][0], at[1] - heard[0][1])
+        along = np.array(THIN_SLAB_ALONG)
+        pressure = rows.point_source(traces[:, 0], free[:, 0], distance, dt, along=along)
+        stored[_slab_name(width, zs, zl)] = {
+            "source": [round(heard[0][0] - 0.5 * h, 9), 0.0, round(heard[0][1], 9)],
+            "listener": [round(at[0] - 0.5 * h, 9), 0.0, round(at[1], 9)],
+            "along": list(THIN_SLAB_ALONG),
+            "wave_db": [
+                [round(float(v), 3) for v in rows.band_levels(row, math.hypot(distance, y))]
+                for row, y in zip(pressure, THIN_SLAB_ALONG, strict=True)
+            ],
+        }
+        print(f"{_slab_name(width, zs, zl)} ({time.time() - started:.0f} s)", flush=True)
+        THIN_SLABS_STORED.write_text(json.dumps(stored, indent=1) + "\n")
+
+
+def thin_slabs(folder: Path) -> list[dict]:
+    """Thin rigid slabs (:data:`THIN_SLABS`): the engine with each diffraction mode, by
+    default (the 63 and 125 Hz bands in pressure) and with ``second_order`` in pressure
+    in every band compared, against the wave calculation; and with ``second_order`` by
+    default, in every band, against a thin screen in the slab's middle in the engine."""
+    stored = json.loads(THIN_SLABS_STORED.read_text())
+    out = []
+    for width, zs, zl in THIN_SLABS:
+        name = _slab_name(width, zs, zl)
+        entry = stored[name]
+        for y, wave in zip(entry["along"], entry["wave_db"], strict=True):
+            source = np.array(entry["source"])
+            receiver = np.array(entry["listener"]) + np.array([0.0, y, 0.0])
+            wave = np.array(wave)
+            bands = len(wave)
+            row = {
+                "case": name,
+                "along": y,
+                "source": source.tolist(),
+                "receiver": receiver.tolist(),
+                "wave_db": wave.tolist(),
+            }
+            room = _room(folder, "slab", barrier_quads(width), source, receiver)
+            for mode in ("second_order", "first_order", "direct"):
+                level = engine(room, mode, coherent=COHERENT)[1]
+                row[f"{mode}_minus_wave_db"] = (level[:bands] - wave).tolist()
+                if mode == "second_order":
+                    slab = level
+            level = engine(room, "second_order", coherent=bands)[1]
+            row["in_pressure_minus_wave_db"] = (level[:bands] - wave).tolist()
+            screen = _room(folder, "screen", screen_quads(width / 2), source, receiver)
+            row["minus_thin_screen_db"] = (
+                slab - engine(screen, "second_order", coherent=COHERENT)[1]
+            ).tolist()
+            out.append(row)
+    return out
+
+
+def _print_thin_slabs(rows: list[dict]) -> None:
+    bands = len(rows[0]["wave_db"])
+    header = " | ".join(f"{f:g}" for f in OCTAVE_BANDS_HZ[:bands])
+    print(f"\n| over a thin slab, against the waves (dB) | {header} |")
+    print("|---|" + "---:|" * bands)
+    for row in rows:
+        where = f"{row['case']}, {row['along']:g} m along"
+        print(f"| {where}: wave calculation | {_row(row['wave_db'])} |")
+        for mode in ("second_order", "first_order", "direct"):
+            print(f"| {mode} - waves | {_row(row[f'{mode}_minus_wave_db'])} |")
+        print(f"| second_order in pressure - waves | {_row(row['in_pressure_minus_wave_db'])} |")
+    for key, label in (
+        ("second_order_minus_wave_db", "second_order"),
+        ("first_order_minus_wave_db", "first_order"),
+        ("direct_minus_wave_db", "direct"),
+        ("in_pressure_minus_wave_db", "second_order in pressure"),
+    ):
+        worst = np.abs([row[key] for row in rows]).max(axis=0)
+        print(f"| largest difference, {label} | {_row(worst)} |")
+    header = " | ".join(f"{f:g}" for f in OCTAVE_BANDS_HZ)
+    print(f"\n| over a thin slab, second_order - thin screen (dB) | {header} |")
+    print("|---|" + "---:|" * len(OCTAVE_BANDS_HZ))
+    for row in rows:
+        if row["along"] == 0.0:
+            print(f"| {row['case']} | {_row(row['minus_thin_screen_db'])} |")
+
+
 #: A thin ceiling 1 m over two thin screens 2 m apart (tops at z = 0, x = -1 and 1),
 #: the source 2 m before the first and the listener 2 m past the second (x = -3 and 3),
 #: 3 m below the tops, against the wave calculation: the path over both tops reflects
@@ -1726,12 +1849,16 @@ def main() -> None:
         "--ceiling", action="store_true", help="only a ceiling over two screens against the waves"
     )
     parser.add_argument(
+        "--thin-slabs", action="store_true", help="only thin slabs against the waves"
+    )
+    parser.add_argument(
         "--wave-references", action="store_true", help="run the wave calculation again"
     )
     args = parser.parse_args()
     if args.wave_references:
         close_screen_references()
         ceiling_references()
+        thin_slab_references()
         return
     header = " | ".join(f"{f:g}" for f in OCTAVE_BANDS_HZ)
     rule = "|---|" + "---:|" * len(OCTAVE_BANDS_HZ)
@@ -1747,6 +1874,13 @@ def main() -> None:
         with tempfile.TemporaryDirectory() as tmp:
             results["ceiling"] = ceiling(Path(tmp))
         _print_ceiling(results["ceiling"])
+        if args.json:
+            Path(args.json).write_text(json.dumps(results, indent=2))
+        return
+    if args.thin_slabs:
+        with tempfile.TemporaryDirectory() as tmp:
+            results["thin_slabs"] = thin_slabs(Path(tmp))
+        _print_thin_slabs(results["thin_slabs"])
         if args.json:
             Path(args.json).write_text(json.dumps(results, indent=2))
         return
@@ -1787,6 +1921,9 @@ def main() -> None:
 
         results["ceiling"] = ceiling(folder)
         _print_ceiling(results["ceiling"])
+
+        results["thin_slabs"] = thin_slabs(folder)
+        _print_thin_slabs(results["thin_slabs"])
 
         results["thin_strip"] = thin_strip(folder)
         print(f"\n| a thin strip, level re free field (dB) | {header} |\n{rule}")
