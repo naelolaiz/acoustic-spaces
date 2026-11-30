@@ -196,8 +196,8 @@ Edge diffraction:
   that goes to and fro between a row's walls, and the bands above 500 Hz.
 - [ ] Paths over edges tested from the edge itself, not from just off it (a millionth
   of the model's size, a tenth of a millimetre at most): exactly in the plane of several
-  roofs in a row the level is up to 9 dB below that just above it, within twice that
-  distance below the plane 9 to 15 dB above that further below; near grazing incidence
+  roofs in a row the level is up to 9.9 dB below that just above it, within twice that
+  distance below the plane 9 to 16 dB above that further below; near grazing incidence
   the ray passes the next edge apart
   from the path's own line (0.06 mm above a screen's top 1 m past a roof, with the
   source 1 cm above the roof's plane).

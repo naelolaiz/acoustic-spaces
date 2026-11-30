@@ -1832,7 +1832,7 @@ def test_a_path_over_a_screens_top_does_not_reflect_off_a_roof_level_with_it_els
     # 500 Hz was 4.2 to 4.6 dB above that a centimetre above the plane with second_order
     # (through the screen's end 3.2 to 7.8 dB, the two ways round 4.4 dB apart) and 4.4
     # to 5.4 dB below it with first_order (1.9 to 9.5 dB, 7.3 dB apart). Without it the
-    # two ways round agree, and with the level a centimetre above within 0.14 dB
+    # two ways round agree, and with the level a centimetre above within 0.15 dB
     # (first_order 0.37 dB). So too with the screen's ``top`` a millionth of a micrometre
     # off the plane, as two heights that are sums of other numbers differ. It was within
     # 0.22 dB there (through the end 0.30 dB) while the ray that tests the path round the
@@ -1964,7 +1964,7 @@ def test_past_the_end_of_a_screen_level_with_a_roof_as_a_centimetre_above(
     # the level up to 500 Hz was 3.2 to 3.4 dB above that a centimetre above the plane
     # with second_order; with first_order, whose single terms nearly cancel there, it
     # was 1.3 to 8.6 dB off. The two ways round agree, and with the level a centimetre
-    # above within 0.14 dB (first_order 0.50 dB up to 500 Hz and 1.23 dB above). Closer
+    # above within 0.12 dB (first_order 0.50 dB up to 500 Hz and 1.23 dB above). Closer
     # to the plane: the next test.
     extent = edge_diffraction.EXTENT
     x = -5.0 if screen_first else 10.0
@@ -1986,7 +1986,7 @@ def test_past_the_end_of_a_screen_level_with_a_roof_as_a_centimetre_above(
         # screen and with an endless one (Kirchhoff's approximation), each from a wave
         # calculation in two dimensions turned into a point source's: a centimetre above
         # the plane, -6.2 to -6.8 dB from 63 to 500 Hz. The engine, a centimetre inside
-        # the end, is 0.5 to 1.2 dB above that.
+        # the end, is 0.8 to 1.4 dB above that.
         reference = [-6.24, -6.47, -6.70, -6.84]
         np.testing.assert_allclose(levels[1e-2, 0][:4], reference, atol=1.5)
 
