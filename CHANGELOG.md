@@ -412,9 +412,12 @@
   it was 11 to 22 dB low); over a block 0.3 to 3 m wide within 0.49 dB of BTM (was
   1.72 dB), with the source or the listener exactly in the top's plane as just above
   it, and where one of them crosses that plane the level steps by up to 0.15 dB in the
-  bands that add in energy (was 1.1 dB); over one roof within 0.04 dB of `validation/rows.py`'s (was 0.67 dB); over rows
-  of several roofs, which paths over two edges at most do not add up to, up to 2.3 dB
-  further off than before. The scene's warning about thin slabs says what is left: the
+  bands that add in energy (was 1.1 dB); over one roof within 0.04 dB of
+  `validation/rows.py`'s (was 0.67 dB). Seen through an opening 10 to 40 cm deep it is
+  within 0.23 dB of a wave calculation in pressure (`--openings`; was 0.94 dB) and
+  1.01 dB by default (was 0.94 dB): 1.0 dB low at 250 Hz through the 40 cm one, where
+  it was within 0.01 dB. Over rows of several roofs, which paths over two edges at most
+  do not add up to, it is up to 2.3 dB further off than before. The scene's warning about thin slabs says what is left: the
   path over both corners reflects nowhere.
 
 **Tests and CI**

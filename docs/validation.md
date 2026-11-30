@@ -1281,6 +1281,30 @@ the absorbing top takes the plane wave's factor near grazing, whatever the top's
 the engine's level is 0.44 and 0.68 dB below its level for the rigid block (a one-off
 check).
 
+Seen through an opening in a thick wall, the source above the plane of one of its
+sides and the listener below it, the path over that side's two corners crosses the
+plane between them, lit at one corner and dark at the other. `--openings` checks it
+against the same wave calculation (`validation/openings_wave.json`): an opening 2 m wide
+(z = 0 to 2 m) in a rigid wall 10, 20 or 40 cm thick, the source 2.2 m past the wall and
+3.41 m above the opening's lower side, the listener 2.6 m before it and 1.79 m below
+that side, in sight of each other through it, as the singer through the arch of
+`examples/archway` (0.4 m deep). 0.4 m apart along the edges the differences are the
+same within 0.02 dB.
+
+| through an opening in a thick wall, engine - waves (dB) | 63 | 125 | 250 | 500 |
+|---|---:|---:|---:|---:|
+| 10 cm, `second_order`, waves -4.04, -3.23, -1.41 and +0.82 dB | -0.10 | -0.06 | +0.04 | +0.18 |
+| the same, every band in pressure | -0.10 | -0.06 | +0.23 | +0.04 |
+| 20 cm | +0.03 | -0.01 | -0.41 | +0.11 |
+| the same, every band in pressure | +0.03 | -0.01 | +0.14 | +0.01 |
+| 40 cm, waves -4.01, -2.75, -1.24 and -0.27 dB | +0.12 | -0.18 | -1.01 | +0.52 |
+| the same, every band in pressure | +0.22 | -0.15 | +0.03 | +0.18 |
+
+With every band in pressure the engine is within 0.23 dB of the waves. By default it is
+within 0.41 dB through the openings 10 and 20 cm deep, and through the 40 cm one 1.01 dB
+low at 250 Hz and 0.52 dB high at 500 Hz, where the paths add in energy (see [Known
+issues](#known-issues)).
+
 A thin strip 2 m wide (a screen from z = -2 m to its top at z = 0), the source and the
 listener in its shadow on either side: the paths over its top and its foot run along the
 strip, along each of its faces, each way with half the coefficient at grazing incidence,
@@ -6461,6 +6485,16 @@ Results:
   slab 10 cm thick or more has no path over both corners, as a thick wall. Thin elements
   drawn as one face are not affected, and the scene's warnings name the faces narrower
   than 10 cm between two corners that bend sound.
+- **Openings in a thick wall, in the bands that add in energy.** Seen through an
+  opening, the source above the plane of one of its sides and the listener below it,
+  the path over that side's two corners is lit at one corner and dark at the other. In
+  the bands that add in energy its terms continue with the path over the other corner
+  alone, and their energy goes to the side's reflection they stand for, which keeps a
+  thin slab within 0.52 dB of a wave calculation. Through an opening 40 cm deep the
+  level is 1.01 dB low at 250 Hz and 0.52 dB high at 500 Hz, where with every band in
+  pressure it is within 0.18 dB; through openings 10 and 20 cm deep it is within
+  0.41 dB (see [Edge diffraction against the exact
+  solution](#edge-diffraction-against-the-exact-solution)).
 - **Absorbing faces near grazing incidence.** In the bands that add in pressure a
   reflection off a face with an absorption coefficient takes the phase of the plane
   wave's factor, whatever the face's size, and near grazing that phase is turned over:
