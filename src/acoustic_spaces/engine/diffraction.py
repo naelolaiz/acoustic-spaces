@@ -102,6 +102,7 @@ from acoustic_spaces.engine.early import (
     _mirrors,
     _over,
 )
+from acoustic_spaces.engine.edge_paths import _packed, chain_keys
 from acoustic_spaces.engine.model import MAX_CROSSINGS, TraceModel, source_weights
 from acoustic_spaces.geometry.cells import _components
 from acoustic_spaces.geometry.outdoor import ON_GROUND_M, on_ground
@@ -162,6 +163,9 @@ _LEVEL = 1e-6
 #: The four terms of the wedge coefficient (:func:`wedge_terms`) belong to these waves:
 #: the incident wave (0), the reflection off face 0 (1) and that off face n (2).
 _TERM_WAVE = np.array([0, 0, 2, 1])
+#: The wave a term's piece goes to where it has none: a term over one edge that does not
+#: count (:meth:`EdgeDiffraction._chain_pieces`).
+_NO_WAVE = np.iinfo(np.int64).min
 #: :func:`_weighted_tail` integrates by Gauss-Legendre quadrature (these nodes and
 #: weights, on 0 to 1) where the smaller of its arguments, times sqrt(pi / 2), is at
 #: most _TAIL_SWITCH, and by Gauss-Laguerre quadrature beyond.
@@ -1416,6 +1420,12 @@ class EdgeDiffraction:
         #: The paths :meth:`apply` returned last and its paths over edges in a row
         #: (:meth:`_in_line`) that carry too little to be among them, or None.
         self.unheard: tuple[EarlyReflections, EarlyReflections] | None = None
+        #: The paths over edges :meth:`apply` evaluated last, also those that carry too
+        #: little to be among the paths it returned: "single" (over one edge) and
+        #: "double" (over two) where it has some, each as :meth:`_chain_record` gives
+        #: them, with ``path``, the row of each among the paths returned (-1 where it is
+        #: not); None where the model has no edges.
+        self.chains: dict | None = None
         self.size = float(np.ptp(model.room.mesh.vertices, axis=0).max()) or 1.0
         self.offset = ray_offset(self.size)
         frequencies, self.slice_hz = band_frequencies(bands=model.bands)
@@ -1562,11 +1572,13 @@ class EdgeDiffraction:
         and reflection boundaries change their energy, and paths over the edges into the
         shadows are added. In the bands where the paths add in energy, the waves of
         their terms (:mod:`~acoustic_spaces.engine.clusters`) are kept in
-        :attr:`ledger` with the paths returned, for the edge fade to add to."""
+        :attr:`ledger` with the paths returned, for the edge fade to add to; and every
+        path over edges evaluated, with its key and waves, in :attr:`chains`."""
         listener = np.asarray(listener, dtype=float)
-        self.ledger = self.unheard = None
+        self.ledger = self.unheard = self.chains = None
         if len(self.edges) == 0:
             return paths
+        self.chains = {}
         combos = self._combos(listener, max_delay_s)
         left_out = None
         if combos is not None:
@@ -1575,12 +1587,14 @@ class EdgeDiffraction:
         first = len(paths)
         single = None
         if combos is not None:
-            single = self._single(listener, paths, combos, clusters, first, left_out)
+            single = self._single(listener, paths, combos, clusters, first, left_out, self.chains)
         if single is not None:
             first += len(single["distance"])
         double = None
         if self.two_edges:
-            double = self._double(listener, max_delay_s, single, clusters, first, left_out)
+            double = self._double(
+                listener, max_delay_s, single, clusters, first, left_out, self.chains
+            )
         if single is None and double is None:
             if clusters is not None:
                 self.ledger = (paths, clusters)
@@ -1611,12 +1625,16 @@ class EdgeDiffraction:
             # Paths over edges in a row whose terms cancel in the bands that add in
             # energy are still there for the edge fade.
             self.unheard = (out, self._emit(listener, single, floor, max_delay_s, quiet)[0])
+        # Where each path is among those returned (sorted by arrival), or -1.
+        ids = np.concatenate(ids)
+        delay = np.concatenate([p.delay_s for p in parts])
+        mapping = np.full(count, -1, dtype=np.int64)
+        mapping[ids[np.argsort(delay, kind="stable")]] = np.arange(len(ids))
+        for name, start in zip(("single", "double"), starts, strict=True):
+            if name in self.chains:
+                self.chains[name]["path"] = mapping[start + self.chains[name]["chain"]]
         if clusters is not None:
-            # Where each piece's path is among those returned (sorted by arrival).
-            ids = np.concatenate(ids)
-            delay = np.concatenate([p.delay_s for p in parts])
-            mapping = np.full(count, -1, dtype=np.int64)
-            mapping[ids[np.argsort(delay, kind="stable")]] = np.arange(len(ids))
+            # The pieces' rows become their paths' rows there.
             clusters.renumber(mapping)
             self.ledger = (out, clusters)
         return out
@@ -1714,7 +1732,7 @@ class EdgeDiffraction:
         rows = np.flatnonzero(past)
         if not len(rows):
             return c, None
-        found, images, orders = self._specular(listener, paths, _subset(c, rows))[:3]
+        found, images, orders = self._specular(listener, paths, _subset(c, rows))
         left = found[:, 0] < 0
         if not left.any():
             return c, None
@@ -2183,7 +2201,14 @@ class EdgeDiffraction:
         return ok, where, faces
 
     def _single(
-        self, listener, paths: EarlyReflections, c: dict, clusters, start: int, left_out=None
+        self,
+        listener,
+        paths: EarlyReflections,
+        c: dict,
+        clusters,
+        start: int,
+        left_out=None,
+        chains: dict | None = None,
     ) -> dict:
         """The paths over one edge: each wave's terms and their energy in the bands where
         the terms add in pressure; in the others, their pieces go to ``clusters`` (if
@@ -2192,7 +2217,9 @@ class EdgeDiffraction:
         in a row (:meth:`_in_line`) and the side of a boundary exactly on it
         (:meth:`_own_paths`); :meth:`_term_core` gives the terms, given those and the
         source's directivity and the air; then which terms count (:meth:`_count`), and
-        their pieces (:meth:`_chain_pieces`)."""
+        their pieces (:meth:`_chain_pieces`, to the waves :meth:`_single_waves` gives).
+        With ``chains`` (a dict), the paths' record (:meth:`_chain_record`) goes there
+        as "single"."""
         edges = self.edges
         edge, kind = c["edge"], c["kind"]
         n = edges.wedge[edge]
@@ -2206,7 +2233,7 @@ class EdgeDiffraction:
         # (:mod:`~acoustic_spaces.engine.edge_fade`), have it where the path is found or
         # an edge just cuts it off: past the lower edge of a free-standing screen, with
         # the direct sound found over its top, the incident wave's term at that edge.
-        found, images, orders, front, sequences = self._specular(listener, paths, c)
+        found, images, orders = self._specular(listener, paths, c)
         angle = boundary_angles(n, c["phi_r"], c["phi_s"])
         # Edges in a row on one straight way that is not found: all but one count on the
         # lit side of its boundary (_in_line), the incident wave's way mirrored in it
@@ -2258,23 +2285,24 @@ class EdgeDiffraction:
         energy = np.zeros((len(edge), self.wavenumber.shape[0]))
         pressure = (waves * counted[:, :, None, None]).sum(axis=1)
         energy[:, : self.coherent] = np.mean(np.abs(pressure[:, : self.coherent]) ** 2, axis=2)
+        reflections = _reflections_of(c)
+        keys = None
         if clusters is not None:
-            # The geometric wave of each term: its specular path where that was found,
-            # with the path's planes and image (the image alone where the path does not
-            # carry its faces).
-            points, planes = images.copy(), sequences.copy()
-            with_faces = np.ones(found.shape, dtype=bool)
-            hit = found >= 0
-            points[hit] = _image_sources(listener, paths)[found[hit]]
-            rows_found, at = np.unique(found[hit], return_inverse=True)
-            sequence, carries = _sequences(self.model, paths, rows_found, 3)
-            planes[hit], with_faces[hit] = sequence[at.reshape(-1)], carries[at.reshape(-1)]
             # On a way with edges in a row (_in_line), a face along the way has its
             # reflection on its boundary too: one wave with the incident wave.
             along = np.zeros_like(counted)
             along[on_ways, 1:] = np.abs(angle[on_ways, 1:]) <= _ON_BOUNDARY
-            wave = (np.arange(len(edge))[:, None], np.where(along, 0, np.arange(3)))
-            self._chain_pieces(
+            geometric, diffracted = self._single_waves(
+                listener,
+                paths,
+                edge,
+                c["phi_s"],
+                c["source_side"],
+                reflections["planes"],
+                found,
+                along,
+            )
+            keys = self._chain_pieces(
                 clusters,
                 start + np.arange(len(edge)),
                 waves,
@@ -2283,8 +2311,20 @@ class EdgeDiffraction:
                 (angle,),
                 (lit,),
                 distance,
-                (planes[wave], orders[wave], points[wave], with_faces[wave], front),
-                (_sides(c),),
+                geometric,
+                (diffracted,),
+            )
+        if chains is not None:
+            chains["single"] = self._chain_record(
+                edge[:, None],
+                reflections["planes"],
+                c["point"][:, None],
+                reflections["points"],
+                reflections["faces"],
+                distance,
+                waves,
+                counted,
+                keys,
             )
         leg_cosines = term["leg_cosines"]
 
@@ -2646,6 +2686,8 @@ class EdgeDiffraction:
         count by the rule above only; and on the rows ``in_line`` of ways with edges in a
         row (:meth:`_in_line`) the waves ``moved`` count too: those lit after the turns in
         :meth:`_term_core` that were not on the lit side of their boundaries before.
+        Without ``near`` (and ``cannot``) no path is near an end that fades, and without
+        ``in_line`` (and ``moved``) none is on such a way.
 
         Over two edges, returns (C, 3, 3): the term of wave i at the first edge and wave
         j at the second counts where both waves do, but not where both are lit on the
@@ -2670,8 +2712,9 @@ class EdgeDiffraction:
             # 23 dB). Both sides alike, as the paths are the same either way, whichever end
             # is in the plane (``cannot``, _term_core). (A screen's faces along a way
             # through edges in a row are the incident wave's, _in_line.)
-            counted = each[0] | (near[:, None] & ~cannot)
-            counted[in_line] |= moved
+            counted = each[0] if near is None else each[0] | (near[:, None] & ~cannot)
+            if in_line is not None:
+                counted[in_line] |= moved
             return counted
         counted = each[0][:, :, None] & each[1][:, None, :]
         # Where the first edge's wave is lit, the path continues the path over the second
@@ -2687,8 +2730,19 @@ class EdgeDiffraction:
         return counted & ~(lit[0][:, :, None] & lit[1][:, None, :] & exact[:, None, None])
 
     def _chain_pieces(
-        self, clusters, rows, waves, counted, kl, angle, lit, distance, geometric, diffracted
-    ) -> None:
+        self,
+        clusters,
+        rows,
+        waves,
+        counted,
+        kl,
+        angle,
+        lit,
+        distance,
+        geometric,
+        diffracted,
+        keys: dict | None = None,
+    ) -> dict:
         """The pieces, in the bands where the paths add in energy, of the terms ``waves``
         of paths over one edge (C, 3, B, M) or over two (C, 3, 3, B, M) that count,
         ``counted`` (C, 3) or (C, 3, 3) (:meth:`_count`), added to ``clusters``
@@ -2711,13 +2765,23 @@ class EdgeDiffraction:
         listener in turn (C, k; -1 for none), as
         :meth:`~acoustic_spaces.engine.clusters.Clusters.diffracted` tells the waves
         apart; over two edges one for each wave at the other edge (C, 3, k), and whether
-        that wave comes from in front of its face (C, 3).
+        that wave comes from in front of its face (C, 3). :meth:`_single_waves` and
+        :meth:`_double_waves` give both from what each path is.
 
         Over one edge a term gives c to its geometric wave and s to the path's diffracted
         wave. Over two edges the term (i, j) gives c1 c2 to its geometric wave, s1 c2 to
         the diffracted wave of the path over the first edge alone on to wave j at the
         second, c1 s2 to that of the path over the second edge alone from wave i at the
-        first, and s1 s2 to a wave of the path's own, one for each row."""
+        first, and s1 s2 to a wave of the path's own, one for each row.
+
+        Returns the waves the pieces went to: over one edge, ``geometric`` (C, 3), that
+        of each term that counts (:data:`_NO_WAVE` for the others), and ``diffracted``
+        (C,); over two edges, ``geometric`` (C, 3, 3), ``bent1`` (C, 3), the diffracted
+        wave of the path over the first edge alone on to each wave j at the second,
+        ``bent2`` (C, 3), that of the path over the second edge alone from each wave i at
+        the first, and ``own`` (C,). Given ``keys`` (what this returned for the same
+        rows, terms that count and ``clusters``) the pieces go to those waves, and
+        ``clusters`` makes no new one."""
         late = slice(self.coherent, None)
         carried = (waves * counted[..., None, None])[..., late, :]
         kept = [
@@ -2727,89 +2791,256 @@ class EdgeDiffraction:
         share = [np.sqrt(np.maximum(1.0 - c**2, 0.0)) for c in kept]
         planes, order, image, with_faces, front = geometric
 
-        def keyed(keys, ok):
+        def keyed(waves_of, ok):
             # A face the wave comes from behind has no geometric wave of its own, nor a
             # path over one edge that reflects off it a diffracted wave: where not
             # ``ok``, each piece is a wave of its own.
-            keys[~ok] = clusters.private(int((~ok).sum()))
-            return keys
+            waves_of[~ok] = clusters.private(int((~ok).sum()))
+            return waves_of
 
         if len(kept) == 1:
             term, wave = np.nonzero(counted)
-            keys = clusters.geometric(
-                self._mirror(planes[term, wave]),
-                order[term, wave],
-                image[term, wave],
-                with_faces[term, wave],
-            )
+            if keys is None:
+                keys = {"geometric": np.full(counted.shape, _NO_WAVE, dtype=np.int64)}
+                keys["geometric"][term, wave] = keyed(
+                    clusters.geometric(
+                        self._mirror(planes[term, wave]),
+                        order[term, wave],
+                        image[term, wave],
+                        with_faces[term, wave],
+                    ),
+                    front[term, wave],
+                )
+                source_side, listener_side = diffracted[0]
+                keys["diffracted"] = clusters.diffracted(
+                    self._mirror(source_side), self._mirror(listener_side)
+                )
             clusters.add(
                 rows[term],
-                keyed(keys, front[term, wave]),
+                keys["geometric"][term, wave],
                 kept[0][term, wave] * carried[term, wave],
                 distance[term],
             )
-            source_side, listener_side = diffracted[0]
-            clusters.add(
-                rows,
-                clusters.diffracted(self._mirror(source_side), self._mirror(listener_side)),
-                np.sum(share[0] * carried, axis=1),
-                distance,
-            )
-            return
+            clusters.add(rows, keys["diffracted"], np.sum(share[0] * carried, axis=1), distance)
+            return keys
         (c1, c2), (s1, s2) = kept, share
+        if keys is None:
+            keys = {"geometric": np.empty(counted.shape, dtype=np.int64)}
+            for i in range(3):
+                for j in range(3):
+                    keys["geometric"][:, i, j] = keyed(
+                        clusters.geometric(
+                            self._mirror(planes[:, i, j]),
+                            order[:, i, j],
+                            image[:, i, j],
+                            with_faces[:, i, j],
+                        ),
+                        front[:, i, j],
+                    )
+            # Bent at the first edge and on past the second (j), or on past the first and
+            # bent at the second (i).
+            keys["bent1"], keys["bent2"] = (
+                np.stack(
+                    [
+                        keyed(
+                            clusters.diffracted(
+                                self._mirror(source_side[:, k]), self._mirror(listener_side[:, k])
+                            ),
+                            from_front[:, k],
+                        )
+                        for k in range(3)
+                    ],
+                    axis=1,
+                )
+                for source_side, listener_side, from_front in diffracted
+            )
+            distinct, path = np.unique(rows, return_inverse=True)
+            keys["own"] = clusters.private(len(distinct))[path]
         for i in range(3):
             for j in range(3):
-                keys = clusters.geometric(
-                    self._mirror(planes[:, i, j]),
-                    order[:, i, j],
-                    image[:, i, j],
-                    with_faces[:, i, j],
-                )
                 clusters.add(
                     rows,
-                    keyed(keys, front[:, i, j]),
+                    keys["geometric"][:, i, j],
                     c1[:, i] * c2[:, j] * carried[:, i, j],
                     distance,
                 )
-        # Bent at the first edge and on past the second (j), or on past the first and
-        # bent at the second (i): where the two are one wave (both from the source to
-        # the listener), a term is in it once, by the energy of both its pieces.
-        bent1, bent2 = (
-            [
-                keyed(
-                    clusters.diffracted(
-                        self._mirror(source_side[:, k]), self._mirror(listener_side[:, k])
-                    ),
-                    from_front[:, k],
-                )
-                for k in range(3)
-            ]
-            for source_side, listener_side, from_front in diffracted
-        )
+        # Where the two bent waves are one wave (both from the source to the listener),
+        # a term is in it once, by the energy of both its pieces.
+        bent1, bent2 = keys["bent1"], keys["bent2"]
         first_part = s1[:, :, None] * c2[:, None, :]  # (C, 3, 3, B, M)
         second_part = c1[:, :, None] * s2[:, None, :]
         for i in range(3):
             for j in range(3):
-                same = np.flatnonzero(bent1[j] == bent2[i])
+                same = np.flatnonzero(bent1[:, j] == bent2[:, i])
                 if len(same):
                     both = first_part[same, i, j] ** 2 + second_part[same, i, j] ** 2
                     first_part[same, i, j] = np.sqrt(both)
                     second_part[same, i, j] = 0.0
         for j in range(3):
             clusters.add(
-                rows, bent1[j], np.sum(first_part[:, :, j] * carried[:, :, j], axis=1), distance
+                rows, bent1[:, j], np.sum(first_part[:, :, j] * carried[:, :, j], axis=1), distance
             )
         for i in range(3):
             clusters.add(
-                rows, bent2[i], np.sum(second_part[:, i] * carried[:, i], axis=1), distance
+                rows, bent2[:, i], np.sum(second_part[:, i] * carried[:, i], axis=1), distance
             )
-        distinct, path = np.unique(rows, return_inverse=True)
         clusters.add(
             rows,
-            clusters.private(len(distinct))[path],
+            keys["own"],
             np.einsum("cibm,cjbm,cijbm->cbm", s1, s2, carried),
             distance,
         )
+        return keys
+
+    def _single_waves(self, listener, paths, edge, phi_s, source_side, planes, found, along=None):
+        """The waves the terms of paths over one edge continue and are part of
+        (``geometric`` and ``diffracted`` for one edge, as :meth:`_chain_pieces` takes
+        them), from what each path is: over ``edge`` (C,) from its source side
+        ``source_side`` (C, 3), at ``phi_s`` (C,) round the edge, off the planes
+        ``planes`` (C, 2, m: those before the edge from the source on and those after it,
+        padded with -1), the specular path of each of its waves the row ``found`` (C, 3)
+        in ``paths`` at ``listener``, or -1 (:meth:`_specular`).
+
+        A term's geometric wave is that of its wave's specular path: off the planes
+        before the edge, the wave's face (none for the incident wave) and the planes
+        after it, from the source side's image in the face and those planes; where the
+        path was found, the found path's own planes and image, which tell it apart only
+        where it carries its faces (:func:`_sequences`). A wave comes from in front of
+        its face where the source side lies in front of it. ``along`` (C, 3): the terms
+        whose geometric wave is the incident wave's (a face along a way with edges in a
+        row, :meth:`_in_line`). The path's diffracted wave is that of the planes before
+        the edge, mirroring the source in turn, and those after it, mirroring the
+        listener in turn, the last first."""
+        model, edges = self.model, self.edges
+        count, _, m = planes.shape
+        before, after = planes[:, 0], planes[:, 1]
+        width = max(3, 2 * m + 1)
+        sequences = np.full((count, 3, width), -1, dtype=np.int64)
+        image = np.empty((count, 3, 3))
+        for column in range(3):
+            face = np.full((count, 1), -1, dtype=np.int64)
+            if column:
+                face[:, 0] = edges.plane[edge, column - 1]
+            sequences[:, column, : 2 * m + 1] = _packed(np.hstack([before, face, after]))
+            image[:, column] = _mirrored(model, source_side, np.hstack([face, after]))
+        order = np.sum(sequences >= 0, axis=2)
+        with_faces = np.ones((count, 3), dtype=bool)
+        hit = found >= 0
+        image[hit] = _image_sources(listener, paths)[found[hit]]
+        rows_found, at = np.unique(found[hit], return_inverse=True)
+        sequence, carries = _sequences(model, paths, rows_found, width)
+        sequences[hit], with_faces[hit] = sequence[at.reshape(-1)], carries[at.reshape(-1)]
+        n = edges.wedge[edge]
+        front = np.column_stack(
+            [np.ones(count, dtype=bool), phi_s < np.pi, phi_s > (n - 1.0) * np.pi]
+        )
+        if along is not None:
+            wave = (np.arange(count)[:, None], np.where(along, 0, np.arange(3)))
+            sequences, order, image, with_faces = (
+                values[wave] for values in (sequences, order, image, with_faces)
+            )
+        return (sequences, order, image, with_faces, front), (_packed(before), _backwards(after))
+
+    def _double_waves(self, e1, e2, phi_s1, phi_12, planes=None):
+        """The waves the terms of paths over two edges continue and are part of
+        (``geometric`` and ``diffracted`` for two edges, as :meth:`_chain_pieces` takes
+        them), from what each path is: over ``e1`` and then ``e2`` (C,), with the source
+        side at ``phi_s1`` (C,) round the first edge and the first edge's point at
+        ``phi_12`` (C,) round the second, off the planes ``planes`` (C, 3, m: those
+        before the first edge from the source on, those between the edges and those
+        after the second, padded with -1; None for none).
+
+        The geometric wave of the term (i, j) is the specular path off the planes before
+        the first edge, the first edge's face of wave i, the planes between, the second
+        edge's face of wave j and the planes after it (no face for an incident wave), from
+        the source's image in them; its waves come from in front of their faces where the
+        source side lies in front of the face at the first edge and the first edge's
+        point in front of the face at the second. Bent at the first edge, a term is part
+        of the diffracted wave of the path over that edge alone from the source side on
+        to the second edge's wave j (off the planes between, that wave's face and the
+        planes after, mirroring the listener the last first); bent at the second, of the
+        path over the second edge alone from the first edge's wave i (off the planes
+        before, that wave's face and the planes between, mirroring the source in turn)
+        to the listener side."""
+        model, edges = self.model, self.edges
+        count = len(e1)
+        if planes is None:
+            planes = np.full((count, 3, 1), -1, dtype=np.int64)
+        before, between, after = planes[:, 0], planes[:, 1], planes[:, 2]
+        none = np.full((count, 1), -1, dtype=np.int64)
+        face1 = (none, edges.plane[e1, :1], edges.plane[e1, 1:])
+        face2 = (none, edges.plane[e2, :1], edges.plane[e2, 1:])
+        source = np.broadcast_to(self.source, (count, 3))
+        sequences = np.empty((count, 3, 3, 3 * planes.shape[2] + 2), dtype=np.int64)
+        image = np.empty((count, 3, 3, 3))
+        for i in range(3):
+            for j in range(3):
+                sequence = _packed(np.hstack([before, face1[i], between, face2[j], after]))
+                sequences[:, i, j], image[:, i, j] = sequence, _mirrored(model, source, sequence)
+        yes = np.ones(count, dtype=bool)
+        n1, n2 = edges.wedge[e1], edges.wedge[e2]
+        front1 = np.column_stack([yes, phi_s1 < np.pi, phi_s1 > (n1 - 1.0) * np.pi])
+        front2 = np.column_stack([yes, phi_12 < np.pi, phi_12 > (n2 - 1.0) * np.pi])
+        geometric = (
+            sequences,
+            np.sum(sequences >= 0, axis=3),
+            image,
+            np.ones((count, 3, 3), dtype=bool),
+            front1[:, :, None] & front2[:, None, :],
+        )
+        from_source = _packed(before)
+        to_listener = _backwards(after)
+        bent1 = (
+            np.repeat(from_source[:, None], 3, axis=1),
+            np.stack([_backwards(np.hstack([between, face, after])) for face in face2], axis=1),
+            front2,
+        )
+        bent2 = (
+            np.stack([_packed(np.hstack([before, face, between])) for face in face1], axis=1),
+            np.repeat(to_listener[:, None], 3, axis=1),
+            front1,
+        )
+        return geometric, (bent1, bent2)
+
+    def _chain_record(
+        self,
+        chain_edges,
+        planes,
+        points,
+        reflected,
+        faces,
+        length,
+        waves,
+        counted,
+        keys: dict | None,
+        chain=None,
+    ) -> dict:
+        """What :attr:`chains` keeps of the paths over edges this evaluated (C, or their
+        ways): each over the edges ``chain_edges`` (C, n) in turn, touching them at
+        ``points`` (C, n, 3), off the planes ``planes`` (C, n + 1, m: before the first
+        edge from the source on, between each two, after the last; padded with -1), at
+        ``reflected`` (C, n + 1, m, 3) on ``faces`` (C, n + 1, m; -1 for none), ``length``
+        (C,) long, with its terms ``waves`` (C, 3, B, M or C, 3, 3, B, M) and which of
+        them count, ``counted``, and the waves their pieces went to, ``keys``
+        (:meth:`_chain_pieces`; None without bands where the paths add in energy). The
+        record has these, the path's ``key`` (:func:`~acoustic_spaces.engine.edge_paths.chain_keys`:
+        its edges, planes, face_plane, type tau and ok), ``exists`` (C,), whether it is
+        there (every path this evaluates is), and ``chain`` (C,), the path of each way
+        (none but its own, without ``chain``)."""
+        count = len(length)
+        return {
+            "key": chain_keys(self.model, self.edges, chain_edges, planes),
+            "planes": planes,
+            "points": points,
+            "reflected": reflected,
+            "faces": faces,
+            "exists": np.ones(count, dtype=bool),
+            "length": length,
+            "waves": waves,
+            "counted": counted,
+            "keys": keys,
+            "chain": np.arange(count) if chain is None else chain,
+        }
 
     def _double(
         self,
@@ -2819,6 +3050,7 @@ class EdgeDiffraction:
         clusters,
         start: int,
         left_out=None,
+        chains: dict | None = None,
     ):
         """The direct sound over two edges in turn (see the module notes), as
         :meth:`_single` gives the paths over one edge, with its pieces as rows from
@@ -2827,8 +3059,10 @@ class EdgeDiffraction:
         listener; :meth:`_pair_geometry` finds the paths over them and :meth:`_pair_waves`
         their waves, given the paths over one edge that each geometric wave continues
         (:meth:`_alone`) and the source's directivity and the air; then which terms
-        count (:meth:`_count`), and their pieces (:meth:`_chain_pieces`)."""
-        model, edges = self.model, self.edges
+        count (:meth:`_count`), and their pieces (:meth:`_chain_pieces`, to the waves
+        :meth:`_double_waves` gives). With ``chains`` (a dict), the record of the paths'
+        ways (:meth:`_chain_record`) goes there as "double"."""
+        edges = self.edges
         tolerance = _TOLERANCE * self.size
         edge_s, side_s, _, rho_s, phi_s = self._source_side
         direct = self.source_planes[side_s] < 0
@@ -2903,41 +3137,13 @@ class EdgeDiffraction:
         np.add.at(pressure, ways, (waves * carried[..., None, None]).sum(axis=(1, 2)))
         energy = np.zeros((paths, self.wavenumber.shape[0]))
         energy[:, : self.coherent] = np.mean(np.abs(pressure[:, : self.coherent]) ** 2, axis=2)
+        keys = None
         if clusters is not None:
             # In the others each term (i, j) continues the geometric wave i at the first
             # edge or is part of its diffracted wave, and likewise at the second: four
-            # pieces, as one edge's two (_chain_pieces). The source and its images in
-            # the faces of the first edge, the planes the source is mirrored in on either
-            # side (none or a face of the first edge, none or one of the second), and
-            # whether the waves come from in front of the faces they reflect off.
-            plane1, plane2 = edges.plane[e1], edges.plane[e2]
-            count = len(e1)
-            src = [np.broadcast_to(self.source, (count, 3))]
-            for face in (0, 1):
-                src.append(model.mirror(src[0], plane1[:, face]))
-            none = np.full((count, 1), -1, dtype=np.int64)
-            off1 = np.stack([none, plane1[:, [0]], plane1[:, [1]]], axis=1)  # (C, 3, 1)
-            off2 = np.stack([none, plane2[:, [0]], plane2[:, [1]]], axis=1)
-            yes = np.ones(count, dtype=bool)
-            n1, n2, phi_s1, phi_12 = pair["n1"], pair["n2"], pair["phi_s1"], pair["phi_12"]
-            front1 = np.column_stack([yes, phi_s1 < np.pi, phi_s1 > (n1 - 1.0) * np.pi])
-            front2 = np.column_stack([yes, phi_12 < np.pi, phi_12 > (n2 - 1.0) * np.pi])
-            # The geometric wave of the term (i, j): off the planes off1[i] and off2[j],
-            # the source's image in them.
-            planes = np.concatenate(np.broadcast_arrays(off1[:, :, None], off2[:, None]), axis=3)
-            order = np.broadcast_to(np.add.outer([0, 1, 1], [0, 1, 1]), (count, 3, 3))
-            image = np.empty((count, 3, 3, 3))
-            for i in range(3):
-                for j in range(3):
-                    image[:, i, j] = src[i] if j == 0 else model.mirror(src[i], plane2[:, j - 1])
-            with_faces = np.ones((count, 3, 3), dtype=bool)
-            front = front1[:, :, None] & front2[:, None, :]
-            # Bent at the first edge, a term is part of the diffracted wave of the path
-            # over that edge alone from the source to the second edge's wave j; bent at
-            # the second, of that over the second edge alone from the first edge's wave
-            # i to the listener.
-            no_plane = np.broadcast_to(none[:, None], off1.shape)
-            self._chain_pieces(
+            # pieces, as one edge's two (_chain_pieces).
+            geometric, diffracted = self._double_waves(e1, e2, pair["phi_s1"], pair["phi_12"])
+            keys = self._chain_pieces(
                 clusters,
                 start + ways,  # a path's two ways along a screen in its row
                 waves,
@@ -2946,8 +3152,23 @@ class EdgeDiffraction:
                 (pair["angle1"], pair["angle2"]),
                 (lit1, lit2),
                 distance,
-                (planes, order, image, with_faces, front),
-                ((no_plane, off2, front2), (off1, no_plane, front1)),
+                geometric,
+                diffracted,
+            )
+        if chains is not None:
+            count = len(e1)
+            rows = pair["rows"]
+            chains["double"] = self._chain_record(
+                np.column_stack([e1, e2]),
+                np.full((count, 3, 1), -1, dtype=np.int64),
+                np.stack([geometry["p1"][rows], geometry["p2"][rows]], axis=1),
+                np.zeros((count, 3, 1, 3)),
+                np.full((count, 3, 1), -1, dtype=np.int64),
+                distance,
+                waves,
+                carried,
+                keys,
+                ways,
             )
         return {
             "energy": energy,
@@ -3584,18 +3805,16 @@ class EdgeDiffraction:
 
     def _specular(self, listener: np.ndarray, paths: EarlyReflections, c: dict):
         """(C, 3) index in ``paths`` of the specular path of each term's wave (the
-        incident wave and the reflections off face 0 and face n), or -1; (C, 3, 3) the
-        image of the source each wave comes from and (C, 3) its order; (C, 3)
-        whether the wave comes from in front of its face (always for the incident
-        wave); and (C, 3, 3) the planes each wave reflects off in turn, from the source
-        on, -1 after. A wave's path is the one with its image that reflects off its
+        incident wave and the reflections off face 0 and face n), or -1 (also where the
+        wave comes from behind its face: a reflection off a face needs the wave to come
+        from in front of it); (C, 3, 3) the image of the source each wave comes from and
+        (C, 3) its order. A wave's path is the one with its image that reflects off its
         planes, or one with its image that does not carry its faces (:func:`_match`)."""
         model, edges = self.model, self.edges
         count = len(c["edge"])
         out = np.full((count, 3), -1, dtype=np.int64)
         points = np.zeros((count, 3, 3))
         reflections = np.zeros((count, 3), dtype=np.int64)
-        sequences = np.full((count, 3, 3), -1, dtype=np.int64)
         # A path through a wall is not the geometric wave a term continues.
         specular = np.flatnonzero((paths.edge < 0) & (paths.crossings == 0))
         images = _image_sources(listener, paths)[specular]
@@ -3630,19 +3849,6 @@ class EdgeDiffraction:
                 image[both] = model.mirror(image[both], plane2[both])
                 order = order + both.astype(np.int64)
             points[:, column], reflections[:, column] = image, order
-            sequence = np.full((count, 3), -1, dtype=np.int64)
-            if wedge_face is None:
-                sequence[has_plane, 0] = plane[has_plane]
-                sequence[both, 1] = plane2[both]
-            else:
-                # Off the plane and then the face before the edge, or off the face and
-                # then the plane after it; then off the second plane after it.
-                ahead = (kind == 1) | both
-                sequence[:, 0] = np.where(ahead, plane, face_plane)
-                sequence[ahead, 1] = face_plane[ahead]
-                sequence[kind == 2, 1] = plane[kind == 2]
-                sequence[both, 2] = plane2[both]
-            sequences[:, column] = sequence
             if len(specular):
                 out[:, column] = _match(
                     image, order, images, orders, specular, tolerance, (off, hit, known)
@@ -3653,8 +3859,7 @@ class EdgeDiffraction:
         front = np.column_stack(
             [np.ones(count, dtype=bool), c["phi_s"] < np.pi, c["phi_s"] > (n - 1.0) * np.pi]
         )
-        out = np.where(front, out, -1)
-        return out, points, reflections, front, sequences
+        return np.where(front, out, -1), points, reflections
 
     def _own_paths(self, listener, c: dict, found, dark) -> None:
         """Set to -1, in ``found`` (C, 3, from :meth:`_specular`), the specular path of
@@ -3978,18 +4183,35 @@ def _wave_planes(model: TraceModel, c: dict, face_plane: np.ndarray | None = Non
     return np.sort(out, axis=1)
 
 
-def _sides(c: dict) -> tuple[np.ndarray, np.ndarray]:
-    """(C, 1) the plane the source side of each of the terms ``c``
-    (:meth:`EdgeDiffraction._combos`) is mirrored in and (C, 1) the one its listener
-    side is, -1 for none."""
+def _reflections_of(c: dict) -> dict:
+    """The reflections of each of the paths over one edge ``c``
+    (:meth:`EdgeDiffraction._combos`) before its edge and after it, as the edge fade's
+    paths over one edge have them: ``planes`` (C, 2, 1), ``faces`` (C, 2, 1; -1 for none)
+    and ``points`` (C, 2, 1, 3)."""
     kind = c["kind"]
-    source = np.full((len(kind), 1), -1, dtype=np.int64)
-    listener = np.full((len(kind), 1), -1, dtype=np.int64)
-    before = (kind == 1) | (kind == 3)
-    source[before, 0] = c["plane"][before]
-    listener[kind == 2, 0] = c["plane"][kind == 2]
-    listener[kind == 3, 0] = c["plane2"][kind == 3]
-    return source, listener
+    count = len(kind)
+    planes = np.full((count, 2, 1), -1, dtype=np.int64)
+    faces = np.full((count, 2, 1), -1, dtype=np.int64)
+    points = np.zeros((count, 2, 1, 3))
+    # Kind 1 reflects before the edge, 2 after it, 3 both (plane, then plane2).
+    for side, rows, plane, face, point in (
+        (0, (kind == 1) | (kind == 3), "plane", "face", "bounce"),
+        (1, kind == 2, "plane", "face", "bounce"),
+        (1, kind == 3, "plane2", "face2", "bounce2"),
+    ):
+        planes[rows, side, 0] = c[plane][rows]
+        faces[rows, side, 0] = c[face][rows]
+        points[rows, side, 0] = c[point][rows]
+    return {"planes": planes, "faces": faces, "points": points}
+
+
+def _backwards(runs: np.ndarray) -> np.ndarray:
+    """(n, m) the planes of each of ``runs`` (n, m; -1 for no plane there) from the last
+    to the first, -1 after them: as a path's planes after its last edge mirror the
+    listener in turn."""
+    runs = _packed(np.asarray(runs, dtype=np.int64))
+    at = np.sum(runs >= 0, axis=1)[:, None] - 1 - np.arange(runs.shape[1])
+    return np.where(at >= 0, np.take_along_axis(runs, np.maximum(at, 0), axis=1), -1)
 
 
 def _sequences(

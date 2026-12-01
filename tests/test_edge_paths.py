@@ -5,13 +5,16 @@ and the jump of each wave across the boundary of its specular path. Its paths ov
 edges, with planes before, between and after them: those the edge diffraction has, as it
 has them, and those with planes as the edge diffraction's from an image, or in a scene
 unfolded in the planes between. Its paths over two edges on the way of each path over
-one, there or not, and over three on the way of each path over two; and the bound of
-the pressure a path over edges can carry, which every path the fade evaluates here is
-checked against."""
+one, there or not, and over three on the way of each path over two; the bound of the
+pressure a path over edges can carry, which every path the fade evaluates here is
+checked against; and the pieces of the paths over edges in the bands that add in
+energy: the fade's for a path are the edge diffraction's, and the edge diffraction keeps
+the waves they go to with each path it evaluates (EdgeDiffraction.chains)."""
 
 from __future__ import annotations
 
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +22,7 @@ import pytest
 
 from acoustic_spaces import Room, Scene
 from acoustic_spaces.engine import edge_fade, edge_paths
+from acoustic_spaces.engine.clusters import Clusters
 from acoustic_spaces.engine.coherent import reflection_phases
 from acoustic_spaces.engine.diffraction import EdgeDiffraction, find_edges
 from acoustic_spaces.engine.edge_fade import EdgeFade
@@ -936,3 +940,255 @@ def test_a_path_over_edges_is_evaluated_where_its_bound_reaches_the_floor(
         assert length[kept].max() < length[~kept].min()
         evaluated = np.unique(chains["terms"]["chain"])
         np.testing.assert_array_equal(evaluated, np.flatnonzero(chains["exists"] & kept))
+
+
+def _pieces_captured(room: Room) -> dict:
+    """What the simulation of ``room`` (one source, one listener) has once the edge
+    diffraction has applied and as the edge fade's terms are asked for: the edge
+    diffraction (``d``, with its record ``d.chains``), the paths it returned (``out``)
+    and its clusters (``ledger``); what EdgeDiffraction._chain_pieces was given in its
+    _single and _double (``given``: "single", "double"); the fade (``fade``), the
+    specular paths (``paths``), the listener (``listener``), the fade's paths over one
+    edge and over two (``singles``, ``doubles``) and the clusters EdgeFade._own_pieces
+    put their pieces in (``clusters``); and each Clusters.add of the edge diffraction's
+    _single and _double and of _own_pieces (``adds``: "single", "double", "fade"), in
+    turn: the clusters, rows, waves, pressure and distance."""
+    got: dict = {"adds": defaultdict(list), "given": {}}
+    within: list = []
+    add, chain_pieces = Clusters.add, EdgeDiffraction._chain_pieces
+    apply, terms = EdgeDiffraction.apply, EdgeFade.terms
+
+    def keep_add(self, rows, keys, pressure, distance, anchor=False, own=None):
+        if within and not anchor:
+            rows = np.asarray(rows).reshape(-1)
+            keys = np.broadcast_to(keys, rows.shape).copy()
+            values = np.array(pressure, dtype=complex)
+            got["adds"][within[-1]].append((self, rows.copy(), keys, values, np.array(distance)))
+        return add(self, rows, keys, pressure, distance, anchor, own)
+
+    def by(name: str, method):
+        def call(self, *args, **kwargs):
+            within.append(name)
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                within.pop()
+
+        return call
+
+    def keep_given(self, *args, **kwargs):
+        if within and within[-1] != "fade":
+            got["given"][within[-1]] = args
+        return chain_pieces(self, *args, **kwargs)
+
+    def keep_apply(self, listener, paths, max_delay_s):
+        got["out"] = apply(self, listener, paths, max_delay_s)
+        got.update(d=self, ledger=self.ledger[1])
+        return got["out"]
+
+    def keep_chains(self, listener, paths, max_delay_s, bent=None):
+        at = np.asarray(listener, dtype=float)
+        got.update(fade=self, paths=paths, listener=at)
+        got["singles"] = self._singles(at, paths, max_delay_s)
+        got["doubles"] = self._doubles(at, paths, max_delay_s, got["singles"])
+        got["clusters"] = self.d.clusters(at, paths)
+        self._own_pieces(got["clusters"], at, paths, got["singles"], got["doubles"])
+        return terms(self, listener, paths, max_delay_s, bent)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Clusters, "add", keep_add)
+        patch.setattr(EdgeDiffraction, "_chain_pieces", keep_given)
+        patch.setattr(EdgeDiffraction, "apply", keep_apply)
+        for cls, name, method in (
+            (EdgeDiffraction, "single", EdgeDiffraction._single),
+            (EdgeDiffraction, "double", EdgeDiffraction._double),
+            (EdgeFade, "fade", EdgeFade._own_pieces),
+        ):
+            patch.setattr(cls, method.__name__, by(name, method))
+        patch.setattr(EdgeFade, "terms", keep_chains)
+        simulate(room, threads=1)
+    return got
+
+
+def _pieces_by_row(adds: list, clusters: Clusters) -> dict:
+    """Each row's pieces among ``adds`` (from :func:`_pieces_captured`) to ``clusters``,
+    in turn: the wave (the bytes clusters tells it apart by, or a private id), the
+    pressure and the distance."""
+    names = {number: key for key, number in clusters._ids.items()}
+    out = defaultdict(list)
+    for into, rows, keys, pressure, distance in adds:
+        if into is clusters:
+            for k, row in enumerate(rows.tolist()):
+                wave = int(keys[k])
+                out[row].append((names.get(wave, wave), pressure[k], distance[k]))
+    return out
+
+
+def _same_pieces(ours: list, theirs: list, private: dict) -> None:
+    """The pieces ``ours`` and ``theirs`` (each a row's, from :func:`_pieces_by_row`) are
+    the same, bit for bit: the same waves, each private id of ours with one of theirs
+    (``private``, kept from row to row), the same pressure and distance."""
+    assert len(ours) == len(theirs)
+    for (wave, pressure, distance), (other, other_pressure, other_distance) in zip(
+        ours, theirs, strict=True
+    ):
+        if isinstance(wave, int):
+            assert private.setdefault(wave, other) == other
+            assert len(set(private.values())) == len(private)
+        else:
+            assert wave == other
+        np.testing.assert_array_equal(pressure, other_pressure)
+        assert distance == other_distance
+
+
+def _kept_adds(clusters: Clusters) -> list:
+    """The list each later Clusters.add to ``clusters`` goes to, as in
+    :func:`_pieces_captured`."""
+    adds: list = []
+    add = clusters.add
+
+    def keep(rows, keys, pressure, distance):
+        adds.append((clusters, np.asarray(rows), np.array(keys), np.array(pressure), distance))
+        add(rows, keys, pressure, distance)
+
+    clusters.add = keep
+    return adds
+
+
+def _forced(d: EdgeDiffraction, given: tuple, rows, waves_of: tuple) -> list:
+    """The pieces of the edge diffraction's terms of its rows ``rows`` (as they were
+    ``given`` to its _chain_pieces) as one row in clusters of their own, with the waves
+    ``waves_of`` (geometric, diffracted) of the fade's description of the path."""
+    clusters = Clusters(d.slice_hz[d.coherent :], d.speed_of_sound, d.size)
+    adds = _kept_adds(clusters)
+    _, _, waves, counted, kl, angle, lit, distance, _, _ = given
+    d._chain_pieces(
+        clusters,
+        np.zeros(len(rows), dtype=np.int64),
+        waves[rows],
+        counted[rows],
+        tuple(a[rows] for a in kl),
+        tuple(a[rows] for a in angle),
+        tuple(a[rows] for a in lit),
+        distance[rows],
+        *waves_of,
+    )
+    return _pieces_by_row(adds, clusters)[0]
+
+
+def test_the_fade_s_pieces_of_a_path_over_edges_are_the_edge_diffraction_s(
+    tmp_path: Path,
+) -> None:
+    """The pieces, in the bands that add in energy, of each of the edge diffraction's
+    paths over one edge and over two (second_order) in the w scene with the screen's
+    top at 0.62 m, each of which the fade evaluates too: the edge diffraction's terms
+    with the waves of the fade's description of the path
+    (EdgeDiffraction._single_waves from its planes, source side and angle;
+    _double_waves from its edges and planes) give the edge diffraction's pieces bit for
+    bit; and where the fade's terms of the path are the edge diffraction's (its waves
+    and which count), the fade's own pieces (EdgeFade._own_pieces) are too: the same
+    waves (each private one of the edge diffraction's with one of the fade's), pressure
+    and distance. Every path over one edge counts alike, and the paths over two edges
+    at the roof's two edges and the screen's top. Some over the screen's upright ends
+    count otherwise: the fade's paths over those edges alone run past their ends,
+    where the edge diffraction's do not (EdgeDiffraction._alone). The edge diffraction
+    keeps the waves its pieces went to with each path (EdgeDiffraction.chains), and the
+    path's row among the paths it returned; given those, its pieces go to them again,
+    and the clusters make no new wave."""
+    quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, 0.62)
+    got = _pieces_captured(_rigid_room(tmp_path, "w", quads, SOURCE, LISTENER))
+    d, fade, out, ledger = got["d"], got["fade"], got["out"], got["ledger"]
+    edges = fade.edges
+    names = {number: key for key, number in ledger._ids.items()}
+    ed = _pieces_by_row(got["adds"]["single"] + got["adds"]["double"], ledger)
+    mine = _pieces_by_row(got["adds"]["fade"], got["clusters"])
+    private: dict = {}
+    record, chains = d.chains["single"], got["singles"]["chains"]
+    terms, count = chains["terms"], len(chains["edge"])
+    start = int(got["given"]["single"][1][0])
+    among = dict(chains["key"], ok=chains["exists"])
+    for r, i in enumerate(edge_paths.find(record["key"], among)):
+        (j,) = np.flatnonzero(terms["chain"] == i)
+        geometric, diffracted = d._single_waves(
+            got["listener"],
+            got["paths"],
+            chains["edge"][[i]],
+            chains["phi_s"][[i]],
+            chains["source_side"][[i]],
+            chains["planes"][[i]],
+            terms["found"][[j]],
+        )
+        forced = _forced(d, got["given"]["single"], [r], (geometric, (diffracted,)))
+        _same_pieces(ed[start + r], forced, {})
+        np.testing.assert_array_equal(record["waves"][r], terms["waves"][j])
+        np.testing.assert_array_equal(record["counted"][r], terms["counted"][j])
+        _same_pieces(ed[start + r], mine[i], private)
+        # The waves its pieces went to: those of its terms that count, then its own
+        # diffracted wave.
+        keys = record["keys"]
+        waves = [*keys["geometric"][r][record["counted"][r]], keys["diffracted"][r]]
+        assert [wave for wave, _, _ in ed[start + r]] == [names.get(w, w) for w in waves]
+        if record["path"][r] >= 0:
+            assert out.edge[record["path"][r]] == record["key"]["edges"][r, 0]
+            assert out.distance_m[record["path"][r]] == record["length"][r]
+    assert (record["path"] >= 0).any()
+    record, chains = d.chains["double"], got["doubles"]["chains"]
+    terms = chains["terms"]
+    start = int(got["given"]["double"][1][0] - record["chain"][0])
+    e0, f, e = (_edge(edges, x, z) for x, z in ((0.0, 0.0), (9.0, 0.0), (10.0, 0.62)))
+    upright = set(np.flatnonzero(np.abs(edges.direction[:, 2]) > 0.999).tolist())
+    alike = set()
+    among = dict(chains["key"], ok=chains["exists"])
+    for w, i in enumerate(edge_paths.find(record["key"], among)):
+        # A path's two ways along a screen, in their order.
+        ways = np.flatnonzero(record["chain"] == record["chain"][w])
+        if w != ways[0]:
+            continue
+        theirs = np.flatnonzero(terms["chain"] == i)
+        forced = d._double_waves(
+            terms["e1"][theirs],
+            terms["e2"][theirs],
+            terms["phi_s1"][theirs],
+            terms["phi_12"][theirs],
+            chains["planes"][terms["chain"][theirs]],
+        )
+        row = start + record["chain"][w]
+        _same_pieces(ed[row], _forced(d, got["given"]["double"], ways, forced), {})
+        np.testing.assert_array_equal(record["waves"][ways], terms["waves"][theirs])
+        keys = record["keys"]
+        waves = np.concatenate(
+            [keys[name][ways].reshape(-1) for name in ("geometric", "bent1", "bent2", "own")]
+        )
+        assert {wave for wave, _, _ in ed[row]} == {names.get(w, w) for w in waves.tolist()}
+        pair = tuple(record["key"]["edges"][w].tolist())
+        if np.array_equal(record["counted"][ways], terms["counted"][theirs]):
+            _same_pieces(ed[row], mine[count + i], private)
+            alike.add(pair)
+        else:
+            assert upright & set(pair)
+    assert {(e0, e), (f, e)} <= alike
+    clusters = got["clusters"]
+    made = (len(clusters._ids), clusters._private)
+    adds = _kept_adds(clusters)
+    at = terms["chain"]
+    d._chain_pieces(
+        clusters,
+        count + at,
+        terms["waves"],
+        terms["counted"],
+        (terms["kl1"], terms["kl2"]),
+        (terms["angle1"], terms["angle2"]),
+        (terms["lit1"], terms["lit2"]),
+        terms["distance"],
+        *d._double_waves(
+            terms["e1"], terms["e2"], terms["phi_s1"], terms["phi_12"], chains["planes"][at]
+        ),
+        keys=terms["keys"],
+    )
+    assert (len(clusters._ids), clusters._private) == made
+    # The fade's pieces of its paths over two edges were its last.
+    first = got["adds"]["fade"][-len(adds) :]
+    for (_, rows, keys, pressure, _), (_, again, waves, values, _) in zip(first, adds, strict=True):
+        np.testing.assert_array_equal(again, rows)
+        np.testing.assert_array_equal(waves, keys)
+        np.testing.assert_array_equal(values, pressure)

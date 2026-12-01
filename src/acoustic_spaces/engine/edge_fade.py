@@ -1206,7 +1206,8 @@ class EdgeFade:
 
         Returns ``distance``, ``angle``, ``lit``, ``kl``, ``near``, ``cannot``, ``waves``
         and ``leg_cosines`` as :meth:`EdgeDiffraction._term_core` gives them (the waves
-        with the sizes' shares), and ``found`` (C, 3), each wave's specular path."""
+        with the sizes' shares), ``found`` (C, 3), each wave's specular path, and
+        ``counted`` (C, 3), which terms count (:meth:`EdgeDiffraction._count`)."""
         d = self.d
         planes = chains["planes"]
         count = len(planes)
@@ -1239,6 +1240,7 @@ class EdgeFade:
         sizes = self._own_sizes(chains, faces, points, before)
         out["waves"] = out["waves"] * sizes[:, :, :, None]
         out["found"] = found
+        out["counted"] = d._count((out["lit"],), (found,), near=out["near"], cannot=out["cannot"])
         return out
 
     def _own_sizes(self, chains: dict, faces, points, before) -> np.ndarray:
@@ -1698,9 +1700,10 @@ class EdgeFade:
         edges.
 
         Returns per way (W) what _pair_waves gives (``rows``: the path of ``chains`` of
-        each), with ``common`` taking the reflections' phases and ground factors, and the
+        each), with ``common`` taking the reflections' phases and ground factors; the
         waves of the nine terms (i, j) at the two edges, ``waves`` (W, 3, 3, B, M), with
-        the sizes' shares, ``sizes`` (W, 3, 3, B)."""
+        the sizes' shares, ``sizes`` (W, 3, 3, B); and which terms count, ``counted`` (W,
+        3, 3) (:meth:`EdgeDiffraction._count`)."""
         d, model, edges = self.d, self.model, self.edges
         geometry, planes = chains["geometry"], chains["planes"]
         e1, e2 = chains["edges"][:, 0], chains["edges"][:, 1]
@@ -1752,6 +1755,9 @@ class EdgeFade:
             * pair["second"][:, None, :]
             * common[:, None, None]
             * sizes[:, :, :, :, None]
+        )
+        out["counted"] = d._count(
+            (pair["lit1"], pair["lit2"]), (pair["has1"], pair["has2"]), exact=pair["exact"]
         )
         return out
 
@@ -1896,6 +1902,66 @@ class EdgeFade:
                         )
                     start[rows] = where[rows, place]
         return out
+
+    def _own_pieces(self, clusters, listener, paths, singles, doubles, start: int = 0) -> None:
+        """Add to ``clusters`` the pieces, in the bands where the paths add in energy, of
+        the terms that count of the paths over one edge ``singles`` (:meth:`_singles`)
+        and over two ``doubles`` (:meth:`_doubles`) that have terms (either may be
+        None), each path's as the edge diffraction makes them
+        (:meth:`EdgeDiffraction._chain_pieces`) for the waves of what the path is
+        (:meth:`EdgeDiffraction._single_waves`, :meth:`EdgeDiffraction._double_waves`):
+        as rows from ``start``, the paths over one edge by their place among
+        ``singles``' chains and those over two after all those. Each one's terms keep
+        the waves their pieces went to (``keys``). ``paths`` are the specular paths at
+        ``listener`` the paths over one edge found their waves' specular paths among."""
+        d = self.d
+        if singles is not None:
+            chains = singles["chains"]
+            terms = chains["terms"]
+            at = terms["chain"]
+            if len(at):
+                geometric, diffracted = d._single_waves(
+                    listener,
+                    paths,
+                    chains["edge"][at],
+                    chains["phi_s"][at],
+                    chains["source_side"][at],
+                    chains["planes"][at],
+                    terms["found"],
+                )
+                terms["keys"] = d._chain_pieces(
+                    clusters,
+                    start + at,
+                    terms["waves"],
+                    terms["counted"],
+                    (terms["kl"],),
+                    (terms["angle"],),
+                    (terms["lit"],),
+                    terms["distance"],
+                    geometric,
+                    (diffracted,),
+                )
+            start += len(chains["edge"])
+        if doubles is not None:
+            chains = doubles["chains"]
+            terms = chains["terms"]
+            if terms:
+                at = terms["chain"]
+                geometric, diffracted = d._double_waves(
+                    terms["e1"], terms["e2"], terms["phi_s1"], terms["phi_12"], chains["planes"][at]
+                )
+                terms["keys"] = d._chain_pieces(
+                    clusters,
+                    start + at,
+                    terms["waves"],
+                    terms["counted"],
+                    (terms["kl1"], terms["kl2"]),
+                    (terms["angle1"], terms["angle2"]),
+                    (terms["lit1"], terms["lit2"]),
+                    terms["distance"],
+                    geometric,
+                    diffracted,
+                )
 
     def _group_terms(self, groups: list[tuple[int, dict]], max_delay_s: float) -> list:
         """The terms of the paths of each of ``groups`` (their order and paths, all found
