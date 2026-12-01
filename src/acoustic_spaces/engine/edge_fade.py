@@ -123,6 +123,7 @@ import numpy as np
 
 from acoustic_spaces.engine import edge_paths
 from acoustic_spaces.engine.clusters import Pages, hand_back
+from acoustic_spaces.engine.coherent import ground_factors, reflection_phases
 from acoustic_spaces.engine.diffraction import (
     _ON_BOUNDARY,
     _TOLERANCE,
@@ -132,6 +133,7 @@ from acoustic_spaces.engine.diffraction import (
     _first_solid,
     _image_sources,
     _match,
+    _mirrored,
     _past_face,
     _planes_hit,
     _reach,
@@ -487,14 +489,24 @@ class EdgeFade:
         diffraction bends them; and those of the other orders of the path's reflections
         that give the same image (reflections off perpendicular planes commute), which
         the path over an edge may take, once each."""
-        points, planes = go["points"], go["planes"]
-        n = len(points)
+        commute, orders = self._orders(go["planes"])
+        out = []
+        for order, rows in orders:
+            out += self._ordered(go, k, rows, order, commute[rows])
+        return _once(out, self.tolerance)
+
+    def _orders(self, planes: np.ndarray) -> tuple[np.ndarray, list]:
+        """(n, k, k) whether each two reflections of the paths off ``planes`` (n, k)
+        commute (off perpendicular planes), and the orders of their reflections that give
+        the same image, with the paths that may take each: (order, rows), their own
+        order first, for all of them."""
+        n, k = planes.shape
         commute = np.ones((n, k, k), dtype=bool)
         for a in range(k):
             for b in range(k):
                 if a != b:
                     commute[:, a, b] = _perpendicular(self.model, planes[:, a], planes[:, b])
-        out = self._ordered(go, k, np.arange(n), tuple(range(k)), commute)
+        out = [(tuple(range(k)), np.arange(n))]
         if k > 1:
             orders = itertools.permutations(range(k)) if k <= _ALL_ORDERS else _swaps(k)
             for order in orders:
@@ -509,8 +521,8 @@ class EdgeFade:
                             rows &= commute[:, a, b]
                 rows = np.flatnonzero(rows)
                 if len(rows):
-                    out += self._ordered(go, k, rows, order, commute[rows])
-        return _once(out, self.tolerance)
+                    out.append((order, rows))
+        return commute, out
 
     def _ordered(self, go: dict, k: int, rows: np.ndarray, order: tuple, commute) -> list:
         """The events of the paths ``rows`` of ``go`` with their reflections in ``order``
@@ -1250,6 +1262,413 @@ class EdgeFade:
             [np.ones(count, dtype=bool), phi_s < np.pi, phi_s > (n - 1.0) * np.pi]
         )
         return np.where(front, out, -1)
+
+    def _doubles(
+        self, listener, paths: EarlyReflections, max_delay_s, singles: dict | None = None
+    ) -> dict | None:
+        """The paths over two edges at the events of every candidate specular path at
+        ``listener`` (:meth:`_paths`), each in its own geometry; None where there are
+        none.
+
+        Of each path, in its own order of reflections and in each other order that gives
+        the same image (:meth:`_orders`), they go over an edge at one event and over
+        another at a later one, or over two edges on one leg, either first
+        (:meth:`_event_pairs`): from the path's image in its planes before the first
+        event, off its planes between the two events, to its image in its planes after
+        the second (at a reflection, the edge's face takes the reflection's place). Each
+        one's key (:func:`~acoustic_spaces.engine.edge_paths.chain_keys`) names it once
+        for all the pairs of events that give it; one with a plane of an edge's faces
+        next to that edge would reflect twice at the edge's own point, and is left out,
+        as over one edge (:meth:`_singles`). The path over the two edges of each key is
+        found with its planes
+        (:meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._pair_geometry`),
+        and those that are there have their terms (:meth:`_double_terms`), with
+        ``singles`` (from :meth:`_singles`, or None) for the paths over one edge alone
+        that their geometric waves continue.
+
+        Returns, for each pair of events and edges with a key: ``path`` (the candidate
+        path, numbered as :meth:`_table` numbers them), ``row`` (its row in ``paths``,
+        -1 where it is not found), ``at`` (N, 2: the two events), ``edges`` (N, 2) and
+        ``number`` (the key's); and ``chains``, the path over two edges of each key (that
+        of the first pair with it, in their order): ``path``, ``at``, ``edges``,
+        ``planes`` (K, 3, m: the planes before the first edge, from the source on, those
+        between the edges and those after the second, each padded with -1), ``key`` (its
+        edges, planes and tau), ``geometry`` (what _pair_geometry gives, K rows) and
+        ``exists`` (K,), whether it is there (the geometry's ``ok``: on both edges, by
+        ``max_delay_s``, each edge in the open side of the other, its legs clear and each
+        reflection on a face of its plane). Those that are there have their ``terms``
+        (:meth:`_double_terms`; none for one the ends of its edges leave out there), with
+        ``chain``, the index among ``chains`` of the path of each way."""
+        d, edges = self.d, self.edges
+        groups = self._paths(listener, paths, max_delay_s)
+        if not groups:
+            return None
+        parts, first = [], 0
+        for k, go in groups:
+            _, orders = self._orders(go["planes"])
+            for order, rows in orders:
+                parts += self._event_pairs(go, k, rows, order, first, max_delay_s)
+            first += len(go["fail"])
+        if not parts:
+            return None
+        width = max(part["planes"].shape[2] for part in parts)
+        for part in parts:
+            pad = width - part["planes"].shape[2]
+            part["planes"] = np.pad(part["planes"], ((0, 0), (0, 0), (0, pad)), constant_values=-1)
+        pairs = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
+        keys = edge_paths.chain_keys(self.model, edges, pairs["edges"], pairs["planes"])
+        keys["ok"] &= np.all(keys["face_plane"] < 0, axis=1)
+        chosen, number = edge_paths.once(keys)
+        if not len(chosen):
+            return None
+        chains = {key: pairs[key][chosen] for key in ("path", "at", "edges", "planes")}
+        chains["key"] = {name: keys[name][chosen] for name in ("edges", "planes", "tau")}
+        parts = [
+            d._pair_geometry(
+                chains["edges"][begin : begin + _CHUNK, 0],
+                chains["edges"][begin : begin + _CHUNK, 1],
+                d.source,
+                listener,
+                max_delay_s,
+                chains["planes"][begin : begin + _CHUNK],
+            )
+            for begin in range(0, len(chosen), _CHUNK)
+        ]
+        chains["geometry"] = {
+            key: np.concatenate([part[key] for part in parts]) for key in parts[0]
+        }
+        chains["exists"] = chains["geometry"]["ok"]
+        there = np.flatnonzero(chains["exists"])
+        terms = []
+        for begin in range(0, len(there), _CHUNK):
+            rows = there[begin : begin + _CHUNK]
+            chunk = {key: chains[key][rows] for key in ("edges", "planes")}
+            chunk["geometry"] = _subset(chains["geometry"], rows)
+            part = self._double_terms(listener, chunk, singles)
+            if part is not None:
+                part["chain"] = rows[part.pop("rows")]
+                terms.append(part)
+        chains["terms"] = {
+            key: np.concatenate([part[key] for part in terms])
+            for key in (terms[0] if terms else ())
+        }
+        rows = np.concatenate([go["row"] for _, go in groups])  # in paths, by path
+        keep = number >= 0
+        out = {name: pairs[name][keep] for name in ("path", "at", "edges")}
+        out["row"] = rows[out["path"]]
+        out["number"] = number[keep]
+        out["chains"] = chains
+        return out
+
+    def _event_pairs(self, go: dict, k: int, rows, order: tuple, first: int, max_delay_s):
+        """The pairs of edges the paths ``rows`` of ``go`` (of order ``k``), with their
+        reflections in ``order``, may go over at two of their events, a later one after
+        an earlier one or one leg twice (:meth:`_doubles`): one dict for each two
+        events with ``path`` (``first`` + the path's row), ``at`` (N, 2: the events, as
+        :meth:`_ordered` numbers them), ``edges`` (N, 2) and ``planes`` (N, 3, m: those
+        of the path before the first event, between the two and after the second).
+
+        At a leg the edges are any, at a reflection those of its plane. A pair is kept
+        where the source side (the source's image in the planes before the first event)
+        lies in the first edge's open side and the listener side (the listener's image in
+        those after the second) in the second's, off their lines, and where its path can
+        arrive by ``max_delay_s``: it is at least as long as the shortest way over the
+        first edge's line from the source side to the listener side mirrored back through
+        the planes between, and as that over the second edge's line from the source side
+        mirrored on through them to the listener side (:func:`_arrives`). Two edges with
+        no plane between them are two different edges, each with part of the other in
+        its open side (EdgeDiffraction._edge_pairs)."""
+        model, edges, speed = self.model, self.edges, self.d.speed_of_sound
+        planes = go["planes"][rows][:, list(order)]
+        source, listener = go["points"][rows, 0], go["points"][rows, k + 1]
+        n, width = len(rows), max(k, 1)
+        # The source's image in the planes before each leg, the listener's in those after.
+        sources = [source]
+        for j in range(k):
+            sources.append(model.mirror(sources[-1], planes[:, j]))
+        listeners = [listener]
+        for j in range(k, 0, -1):
+            listeners.insert(0, model.mirror(listeners[0], planes[:, j - 1]))
+        # Along the way leg j is at place 2j and reflection j at 2j - 1; each keeps its
+        # number in the path (_ordered).
+        number = [
+            place if place % 2 == 0 else 2 * order[place // 2] + 1 for place in range(2 * k + 1)
+        ]
+        mutual = self.d._edge_pairs()
+        mutual = mutual[:, 0] * len(edges) + mutual[:, 1]
+        out = []
+        for a in range(2 * k + 1):
+            for b in range(a, 2 * k + 1):
+                if a == b and a % 2:
+                    continue
+                between = planes[:, (a + 1) // 2 : b // 2]
+                source_side, listener_side = sources[a // 2], listeners[(b + 1) // 2]
+                if b % 2 == 0:
+                    far = listeners[(a + 1) // 2]
+                else:
+                    far = _mirrored(model, listener_side, between, back=True)
+                if a % 2 == 0:
+                    near = sources[b // 2]
+                else:
+                    near = _mirrored(model, source_side, between)
+                row1, edge1 = self._edges_at(planes, a)
+                keep = _in_open_side(edges, edge1, source_side[row1], self.tolerance)
+                keep &= _arrives(edges, edge1, source_side[row1], far[row1], speed, max_delay_s)
+                row1, edge1 = row1[keep], edge1[keep]
+                row2, edge2 = self._edges_at(planes, b)
+                keep = _in_open_side(edges, edge2, listener_side[row2], self.tolerance)
+                keep &= _arrives(edges, edge2, near[row2], listener_side[row2], speed, max_delay_s)
+                row2, edge2 = row2[keep], edge2[keep]
+                one, two = _each_with_each(row1, row2, n)
+                if not len(one):
+                    continue
+                row, e1, e2 = row1[one], edge1[one], edge2[two]
+                if between.shape[1] == 0:
+                    keep = np.isin(e1 * len(edges) + e2, mutual)
+                    row, e1, e2 = row[keep], e1[keep], e2[keep]
+                if not len(row):
+                    continue
+                runs = np.full((len(row), 3, width), -1, dtype=np.int64)
+                for run, part in enumerate(
+                    (planes[:, : a // 2], between, planes[:, (b + 1) // 2 :])
+                ):
+                    runs[:, run, : part.shape[1]] = part[row]
+                out.append(
+                    {
+                        "path": first + rows[row],
+                        "at": np.tile([number[a], number[b]], (len(row), 1)),
+                        "edges": np.column_stack([e1, e2]),
+                        "planes": runs,
+                    }
+                )
+        return out
+
+    def _edges_at(self, planes: np.ndarray, place: int) -> tuple[np.ndarray, np.ndarray]:
+        """(path, edge) pairs of the paths off ``planes`` (n, k) and the edges at their
+        event at ``place`` along the way (leg j at 2j, reflection j at 2j - 1): at a leg
+        every edge, at a reflection those of its plane."""
+        n = len(planes)
+        if place % 2 == 0:
+            count = len(self.edges)
+            return np.repeat(np.arange(n), count), np.tile(np.arange(count), n)
+        return self._of_planes(planes[:, place // 2])
+
+    def _double_terms(self, listener, chains: dict, singles: dict | None) -> dict | None:
+        """The terms of the paths over two edges ``chains`` (:meth:`_doubles`, those that
+        are there), as the edge diffraction has them
+        (:meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._pair_waves`) in
+        their own geometry: from their source sides to their listener sides, with their
+        own reflections before the first edge, between the edges and after the second,
+        and the early stage's amplitude on their own points: the source's directivity
+        along the first leg (to the first reflection, or to the first edge), the air on
+        the whole way, what each face keeps of a reflection (with its phase in the bands
+        that add in pressure, and a ground's reflection factor, from the points before
+        and after it on the path, over the whole way), and, from
+        TraceModel.size_from_order on, what the size of its surface leaves
+        (:meth:`_pair_sizes`). Exactly on a boundary a wave is lit where the path over
+        the other edge alone that it continues is there among ``singles``
+        (:meth:`_continued_singles`). None where no path is left at the ends of the
+        edges.
+
+        Returns per way (W) what _pair_waves gives (``rows``: the path of ``chains`` of
+        each), with ``common`` taking the reflections' phases and ground factors, and the
+        waves of the nine terms (i, j) at the two edges, ``waves`` (W, 3, 3, B, M), with
+        the sizes' shares, ``sizes`` (W, 3, 3, B)."""
+        d, model, edges = self.d, self.model, self.edges
+        geometry, planes = chains["geometry"], chains["planes"]
+        e1, e2 = chains["edges"][:, 0], chains["edges"][:, 1]
+        source_side, listener_side = geometry["source_side"], geometry["listener_side"]
+        reflected, faces = geometry["reflected"], geometry["faces"]
+        _, rho_s, phi_s, _ = edges.frame(e1, source_side)
+        _, rho_r, phi_r, _ = edges.frame(e2, listener_side)
+
+        def alone(rows, e1, e2, phi_s1, phi_12, leave, graze):
+            has1, has2 = self._continued_singles(
+                singles, planes[rows], e1, e2, phi_s1, phi_12, leave, graze
+            )
+            return has1, has2, has1, has2
+
+        def radiated(rows, p1, r0, distance):
+            # The source's directivity along the first leg, the air on the whole way and
+            # what each face keeps of a reflection (as EdgeDiffraction._term_core).
+            before = planes[rows, 0, 0] >= 0
+            first = np.where(before[:, None], reflected[rows, 0, 0], p1)
+            amplitude = d._radiated(first, r0, distance)
+            for run in range(3):
+                for place in range(faces.shape[2]):
+                    on = np.flatnonzero(faces[rows, run, place] >= 0)
+                    if not len(on):
+                        continue
+                    face = faces[rows[on], run, place]
+                    kept = 1.0 - model.absorption[face]
+                    if model.face_impedance is not None or model.ground_part is not None:
+                        kept[model.factor_faces(face)] = 1.0  # their factor comes later
+                    amplitude[on] *= np.sqrt(kept * (1.0 - model.scattering[face]))
+            return amplitude
+
+        pair = d._pair_waves(
+            geometry, source_side, listener_side, rho_s, phi_s, rho_r, phi_r, alone, radiated
+        )
+        if pair is None:
+            return None
+        rows = pair["rows"]
+        p1, p2 = geometry["p1"][rows], geometry["p2"][rows]
+        common = pair["common"]
+        self._own_reflections(
+            common, faces[rows], reflected[rows], p1, p2, listener, pair["distance"]
+        )
+        sizes = self._pair_sizes(pair["e1"], pair["e2"], p1, p2, faces[rows], reflected[rows])
+        out = dict(pair)
+        out["sizes"] = sizes
+        out["waves"] = (
+            pair["first"][:, :, None]
+            * pair["second"][:, None, :]
+            * common[:, None, None]
+            * sizes[:, :, :, :, None]
+        )
+        return out
+
+    def _continued_singles(self, singles, planes, e1, e2, phi_1, phi_2, leave, graze):
+        """(W, 3) each for the waves at the first edge and at the second of the paths over
+        the edges ``e1`` and ``e2`` off ``planes`` (W, 3, m; :meth:`_doubles`): the
+        chain among ``singles`` (from :meth:`_singles`) of the path over the other edge
+        alone that the geometric wave continues where that path is there, or -1. At the
+        first edge, over the second from the source side mirrored in the planes before
+        the first edge, the wave's face and the planes between; at the second, over the
+        first to the listener side mirrored in the planes between, the wave's face and
+        those after the second. As EdgeDiffraction._alone: a face's wave only where the
+        source side (``phi_1`` round the first edge) or the first edge's point
+        (``phi_2`` round the second) lies in front of the face, and the path does not
+        leave the first edge or reach the second along it (``leave``, ``graze``); none
+        with a plane of the edge's faces next to it (such a wave is the column of a
+        path without that plane)."""
+        model, edges = self.model, self.edges
+        count = len(e1)
+        has = [np.full((count, 3), -1, dtype=np.int64) for _ in range(2)]
+        if singles is None:
+            return has[0], has[1]
+        chains = singles["chains"]
+        among = dict(chains["key"], ok=chains["exists"].copy())
+        before, between, after = planes[:, 0], planes[:, 1], planes[:, 2]
+        width = 3 * planes.shape[2] + 1
+        for at, (edge, other) in enumerate(((e2, e1), (e1, e2))):
+            for column in range(3):
+                face = np.full((count, 1), -1, dtype=np.int64)
+                if column:
+                    face[:, 0] = edges.plane[other, column - 1]
+                runs = np.full((count, 2, width), -1, dtype=np.int64)
+                if at == 0:
+                    side = np.hstack([before, face, between])
+                    runs[:, 0, : side.shape[1]], runs[:, 1, : after.shape[1]] = side, after
+                else:
+                    side = np.hstack([between, face, after])
+                    runs[:, 0, : before.shape[1]], runs[:, 1, : side.shape[1]] = before, side
+                keys = edge_paths.chain_keys(model, edges, edge[:, None], runs)
+                keys["ok"] &= np.all(keys["face_plane"] < 0, axis=1)
+                has[at][:, column] = edge_paths.find(keys, among)
+        n = edges.wedge
+        for found, edge, phi, faces in ((has[0], e1, phi_1, leave), (has[1], e2, phi_2, graze)):
+            found[:, 1] = np.where((phi < np.pi) & ~faces[:, 0], found[:, 1], -1)
+            front_n = (phi > (n[edge] - 1.0) * np.pi) & ~faces[:, 1]
+            found[:, 2] = np.where(front_n, found[:, 2], -1)
+        return has[0], has[1]
+
+    def _own_reflections(self, common, faces, points, p1, p2, listener, distance) -> None:
+        """Multiply into ``common`` (W, B, M), in place, the phase of each reflection of
+        the paths over two edges off ``faces`` (W, 3, m) at ``points`` (W, 3, m, 3)
+        (before the first edge at ``p1``, between the edges, after the second at
+        ``p2``) in the bands that add in pressure, and a ground's reflection factor over
+        the whole way ``distance`` (W,), from the points before and after it on the path
+        (coherent.ground_factors). Each meets its face at the cosine of the leg towards
+        it before the first edge, of the leg from it after the second, and between the
+        edges of the longer of the two (one vanishes where it reflects at an end of an
+        edge)."""
+        model, d = self.model, self.d
+        count, _, m = faces.shape
+        ends = [
+            (np.broadcast_to(d.source, (count, 3)), p1),
+            (p1, p2),
+            (p2, np.broadcast_to(listener, (count, 3))),
+        ]
+        for run in range(3):
+            for place in range(m):
+                rows = np.flatnonzero(faces[:, run, place] >= 0)
+                if not len(rows):
+                    continue
+                face = faces[rows, run, place]
+                grounds = model.factor_faces(face)
+                if not (d.coherent or grounds.any()):
+                    continue
+                at = points[rows, run, place]
+                prior = ends[run][0][rows] if place == 0 else points[rows, run, place - 1]
+                last = place + 1 >= m
+                later = ends[run][1][rows]
+                if not last:
+                    more = faces[rows, run, place + 1] >= 0
+                    later = np.where(more[:, None], points[rows, run, place + 1], later)
+                incoming, outgoing = at - prior, later - at
+                if run == 0:
+                    leg = incoming
+                elif run == 2:
+                    leg = outgoing
+                else:
+                    longer = np.linalg.norm(incoming, axis=1) >= np.linalg.norm(outgoing, axis=1)
+                    leg = np.where(longer[:, None], incoming, outgoing)
+                normal = model.plane_normal[model.face_plane[face]]
+                cosine = np.abs(np.einsum("ij,ij->i", normal, leg)) / np.maximum(
+                    np.linalg.norm(leg, axis=1), 1e-300
+                )
+                if d.coherent:
+                    common[rows, : d.coherent] *= reflection_phases(model, face, cosine, d.coherent)
+                if grounds.any():
+                    g = rows[grounds]
+                    common[g] *= ground_factors(
+                        model,
+                        face[grounds],
+                        cosine[grounds],
+                        distance[g],
+                        ends=(prior[grounds], at[grounds], later[grounds]),
+                    )
+
+    def _pair_sizes(self, e1, e2, p1, p2, faces, points) -> np.ndarray:
+        """(W, 3, 3, B) the share of the pressure of each term (i, j) of the paths over
+        the edges ``e1`` and ``e2`` that the sizes of the surfaces it reflects off leave,
+        where the early stage weakens a path's reflection for it (the
+        TraceModel.size_from_order-th and later, :meth:`_size_share`): its reflections off
+        ``faces`` (W, 3, m) at ``points`` (W, 3, m, 3) before the first edge, between the
+        edges and after the second, and for a wave off a face of an edge, the face at the
+        edge's point (``p1``, ``p2``), in turn from the source. Each meets its surface
+        from the point before it on the wave's way: the source, another reflection, or,
+        after a wave off a face, the edge's point (as over one edge, :meth:`_own_sizes`)."""
+        model, edges = self.model, self.edges
+        count, _, m = faces.shape
+        out = np.ones((count, 3, 3, len(model.band_hz)))
+        if model.surface_size is None:
+            return out
+        source = np.broadcast_to(self.d.source, (count, 3))
+        none = np.full((count, 1), -1, dtype=np.int64)
+        for i in range(3):
+            for j in range(3):
+                at1 = none if i == 0 else edges.face[e1, i - 1][:, None]
+                at2 = none if j == 0 else edges.face[e2, j - 1][:, None]
+                way = np.hstack([faces[:, 0], at1, faces[:, 1], at2, faces[:, 2]])
+                where = np.concatenate(
+                    [points[:, 0], p1[:, None], points[:, 1], p2[:, None], points[:, 2]], axis=1
+                )
+                order = np.argsort(way < 0, axis=1, kind="stable")
+                way = np.take_along_axis(way, order, axis=1)
+                where = np.take_along_axis(where, order[..., None], axis=1)
+                start = source.copy()
+                for place in range(way.shape[1]):
+                    rows = np.flatnonzero(way[:, place] >= 0)
+                    if not len(rows):
+                        break
+                    if place + 1 >= model.size_from_order:
+                        out[rows, i, j] *= self._size_share(
+                            way[rows, place], start[rows], where[rows, place]
+                        )
+                    start[rows] = where[rows, place]
+        return out
 
     def _group_terms(self, groups: list[tuple[int, dict]], max_delay_s: float) -> list:
         """The terms of the paths of each of ``groups`` (their order and paths, all found
@@ -3222,6 +3641,32 @@ def _stacked(cosines: list[np.ndarray], rows: np.ndarray, k: int) -> np.ndarray 
     if not cosines:
         return None
     return np.array([cosines[i] for i in rows], dtype=float).reshape(len(rows), k)
+
+
+def _in_open_side(edges, edge: np.ndarray, point: np.ndarray, tolerance: float) -> np.ndarray:
+    """Whether each ``point`` lies in the open side of the wedge of each ``edge``, off its
+    line."""
+    _, rho, _, inside = edges.frame(edge, point)
+    return inside & (rho > tolerance)
+
+
+def _arrives(edges, edge, near, far, speed_of_sound: float, max_delay_s: float) -> np.ndarray:
+    """Whether the shortest way from each ``near`` over the line of each ``edge`` to
+    ``far`` (the two unfolded round the line into one plane) ends by ``max_delay_s``."""
+    t_s, rho_s = edges.distances(edge, near)
+    t_r, rho_r = edges.distances(edge, far)
+    return np.hypot(rho_s + rho_r, t_r - t_s) / speed_of_sound <= max_delay_s
+
+
+def _each_with_each(first: np.ndarray, second: np.ndarray, n: int):
+    """Every pair of an entry of ``first`` and one of ``second`` (rising values below
+    ``n``) with the same value: the indices (i, j) in them, by i and then j."""
+    count = np.bincount(second, minlength=n)
+    start = np.cumsum(count) - count
+    times = count[first]
+    one = np.repeat(np.arange(len(first)), times)
+    offset = np.arange(len(one)) - np.repeat(np.cumsum(times) - times, times)
+    return one, start[first[one]] + offset
 
 
 def _commuted(model, seqs: np.ndarray) -> np.ndarray:

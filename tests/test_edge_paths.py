@@ -1,7 +1,10 @@
 """The keys of paths over edges (chains): one key for all the ways of writing a chain,
 and the reversed key for the chain taken the other way round. The edge fade's paths over
 one edge, each in its own geometry: those the edge diffraction has too, as it has them,
-and the jump of each wave across the boundary of its specular path."""
+and the jump of each wave across the boundary of its specular path. Its paths over two
+edges, with planes before, between and after them: those the edge diffraction has, as it
+has them, and those with planes as the edge diffraction's from an image, or in a scene
+unfolded in the planes between."""
 
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ import pytest
 
 from acoustic_spaces import Room, Scene
 from acoustic_spaces.engine import edge_paths
+from acoustic_spaces.engine.coherent import reflection_phases
 from acoustic_spaces.engine.diffraction import EdgeDiffraction, find_edges
 from acoustic_spaces.engine.edge_fade import EdgeFade
 from acoustic_spaces.engine.model import TraceModel
@@ -22,8 +26,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "validation"))
 
 import edge_diffraction  # noqa: E402
 
+EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
+
 #: The source and the listener of the w scene, 1 m above the roof's plane.
 SOURCE, LISTENER = (-10.0, 0.0, 1.0), (15.0, 0.0, 1.0)
+#: The wall 5 m high behind the source in the w scene.
+_WALL_BEHIND = edge_diffraction.screen_quads(-11.0, 5.0)
 
 
 def _w_scene(tmp_path: Path, top: float, wall: bool = False):
@@ -264,6 +272,45 @@ DIRECTIVITY = {"pattern": [0.9, 0.8, 0.7, 0.5, 0.37, 0.25, 0.25, 0.25]}
 ORIENTATION = {"yaw": 25.0, "pitch": 35.0, "roll": 0.0}
 
 
+def _grouped_room(folder: Path, name: str, groups: list, mode: str, source: dict, listener):
+    """A room of the quads of ``groups`` (material, quads: "hard", "roof" or "wall") with
+    the source ``source`` (its scene entry, but the name) and one listener at
+    ``listener``; the early stage's image sources with the edge diffraction in ``mode``,
+    in pressure up to 500 Hz."""
+    lines, faces = [], []
+    for material, quads in groups:
+        faces.append(f"g {material}")
+        for quad in quads:
+            base = len(lines)
+            lines += [f"v {x} {y} {z}" for x, y, z in quad]
+            faces.append("f " + " ".join(str(base + i + 1) for i in range(4)))
+    obj = folder / f"{name}.obj"
+    obj.write_text("\n".join(lines + faces) + "\n")
+    used = {material for material, _ in groups}
+    scene = {
+        "geometry": {"file": str(obj)},
+        "materials": {
+            "hard": {"absorption": [0.0] * 8, "scattering": 0.0},
+            "roof": ROOF,
+            "wall": WALL,
+        },
+        "default_material": "hard",
+        "assignments": {group: group for group in ("roof", "wall") if group in used},
+        "sources": [{"name": "s", **source}],
+        "listeners": [{"name": "l", "position": list(map(float, listener))}],
+        "simulation": {
+            "early": {
+                "diffraction": mode,
+                "coherent_max_band_hz": 500,
+                "method": "image_sources",
+            },
+            "late": {"rays": 1000, "batches": 1},
+            "seed": 1,
+        },
+    }
+    return Room.from_scene(Scene.model_validate(scene))
+
+
 def _absorbing_room(
     folder: Path, mode: str, top: float | None, wall: bool, listener=LISTENER
 ) -> Room:
@@ -277,44 +324,9 @@ def _absorbing_room(
         groups.append(("hard", edge_diffraction.screen_quads(10.0, top)))
     if wall:
         groups.append(("wall", edge_diffraction.screen_quads(-11.0, 5.0)))
-    lines, faces = [], []
-    for name, quads in groups:
-        faces.append(f"g {name}")
-        for quad in quads:
-            base = len(lines)
-            lines += [f"v {x} {y} {z}" for x, y, z in quad]
-            faces.append("f " + " ".join(str(base + i + 1) for i in range(4)))
-    obj = folder / f"absorbing_{mode}_{top}_{wall}_{listener[2]}.obj"
-    obj.write_text("\n".join(lines + faces) + "\n")
-    scene = {
-        "geometry": {"file": str(obj)},
-        "materials": {
-            "hard": {"absorption": [0.0] * 8, "scattering": 0.0},
-            "roof": ROOF,
-            "wall": WALL,
-        },
-        "default_material": "hard",
-        "assignments": {"roof": "roof", "wall": "wall"} if wall else {"roof": "roof"},
-        "sources": [
-            {
-                "name": "s",
-                "position": list(SOURCE),
-                "directivity": DIRECTIVITY,
-                "orientation": ORIENTATION,
-            }
-        ],
-        "listeners": [{"name": "l", "position": list(map(float, listener))}],
-        "simulation": {
-            "early": {
-                "diffraction": mode,
-                "coherent_max_band_hz": 500,
-                "method": "image_sources",
-            },
-            "late": {"rays": 1000, "batches": 1},
-            "seed": 1,
-        },
-    }
-    return Room.from_scene(Scene.model_validate(scene))
+    source = {"position": list(SOURCE), "directivity": DIRECTIVITY, "orientation": ORIENTATION}
+    name = f"absorbing_{mode}_{top}_{wall}_{listener[2]}"
+    return _grouped_room(folder, name, groups, mode, source, listener)
 
 
 def _captured(room: Room) -> dict:
@@ -497,3 +509,263 @@ def test_a_wave_jumps_by_its_specular_path_across_its_boundary(
         rooms = [_absorbing_room(tmp_path, mode, t, wall) for t in tops]
         jump = _jump(rooms, [over_top(t, planes) for t in tops], planes, 0)
     assert np.abs(jump).max() < 1e-3
+
+
+def _pairs_captured(room: Room) -> dict:
+    """What the simulation of ``room`` (one source, one listener) has as the edge fade's
+    terms are asked for: the fade (``fade``), the specular paths (``paths``), the
+    candidate specular paths (``candidates``, EdgeFade._paths), the fade's paths over one
+    edge (``singles``, EdgeFade._singles) and over two (``doubles``, EdgeFade._doubles),
+    and what EdgeDiffraction._pair_waves gives for the edge diffraction's own paths over
+    two edges (``ed``, in EdgeDiffraction._double)."""
+    got: dict = {"ed": []}
+    pair_waves, double = EdgeDiffraction._pair_waves, EdgeDiffraction._double
+    terms = EdgeFade.terms
+    inside = []
+
+    def keep_pair_waves(self, *args, **kwargs):
+        out = pair_waves(self, *args, **kwargs)
+        if inside and out is not None:
+            got["ed"].append(out)
+        return out
+
+    def keep_double(self, *args, **kwargs):
+        inside.append(True)
+        try:
+            return double(self, *args, **kwargs)
+        finally:
+            inside.pop()
+
+    def keep_chains(self, listener, paths, max_delay_s, bent=None):
+        at = np.asarray(listener, dtype=float)
+        got.update(fade=self, paths=paths, candidates=self._paths(at, paths, max_delay_s))
+        got["singles"] = self._singles(at, paths, max_delay_s)
+        got["doubles"] = self._doubles(at, paths, max_delay_s, got["singles"])
+        return terms(self, listener, paths, max_delay_s, bent)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(EdgeDiffraction, "_pair_waves", keep_pair_waves)
+        patch.setattr(EdgeDiffraction, "_double", keep_double)
+        patch.setattr(EdgeFade, "terms", keep_chains)
+        simulate(room, threads=1)
+    return got
+
+
+def _fade_pair(got: dict, key) -> tuple[int, np.ndarray]:
+    """The chain among the fade's paths over two edges (``got``, from
+    :func:`_pairs_captured`) with ``key`` (edge_paths.key_tuples), and its ways among
+    their terms."""
+    chains = got["doubles"]["chains"]
+    count = len(chains["edges"])
+    keys = edge_paths.key_tuples(dict(chains["key"], ok=np.ones(count, dtype=bool)))
+    chain = keys.index(key)
+    return chain, np.flatnonzero(chains["terms"]["chain"] == chain)
+
+
+def _ed_pair(got: dict, e1: int, e2: int) -> tuple[dict, int]:
+    """What EdgeDiffraction._pair_waves gives for the edge diffraction's path over the
+    edges ``e1`` and ``e2`` (``got``, from :func:`_pairs_captured`), and its one way
+    there."""
+    (found,) = [
+        (out, int(w)) for out in got["ed"] for w in np.flatnonzero(out["e1"] == e1)
+        if out["e2"][w] == e2
+    ]  # fmt: skip
+    return found
+
+
+def _same_pair(terms: dict, way: int, ed: dict, w: int) -> None:
+    """The fade's path over two edges (way ``way`` of ``terms``) has the edge
+    diffraction's waves (way ``w`` of ``ed``) bit for bit: each edge's waves, their angles
+    from their boundaries and distance parameters, the length, and what all the terms
+    share."""
+    for name in ("first", "second", "common", "angle1", "angle2", "kl1", "kl2", "distance"):
+        np.testing.assert_array_equal(terms[name][way], ed[name][w], err_msg=name)
+
+
+def _each_ed_pair_is_the_fade_s(got: dict) -> set:
+    """Each of the edge diffraction's paths over two edges (``got``, from
+    :func:`_pairs_captured`) is among the fade's, with no planes, and has its waves
+    (:func:`_same_pair`), way by way; the pairs of edges."""
+    terms, pairs = got["doubles"]["chains"]["terms"], set()
+    for out in got["ed"]:
+        for w in range(len(out["e1"])):
+            pair = (int(out["e1"][w]), int(out["e2"][w]))
+            _, ways = _fade_pair(got, (pair, ((), (), ())))
+            # A path's two ways along a screen, in their order.
+            mine = np.flatnonzero(out["rows"] == out["rows"][w]).tolist().index(w)
+            _same_pair(terms, ways[mine], out, w)
+            pairs.add(pair)
+    return pairs
+
+
+def _events(got: dict, chain: int) -> set:
+    """The pairs of events of candidate paths that give the fade's path over two edges
+    ``chain`` (``got``, from :func:`_pairs_captured`)."""
+    doubles = got["doubles"]
+    return {tuple(at) for at in doubles["at"][doubles["number"] == chain].tolist()}
+
+
+def _rigid_room(folder: Path, name: str, quads: list, source, listener) -> Room:
+    """A room of rigid ``quads``; the early stage's image sources with the edge
+    diffraction in second_order, in pressure up to 500 Hz."""
+    return _grouped_room(
+        folder, name, [("hard", quads)], "second_order", {"position": list(source)}, listener
+    )
+
+
+def test_the_fade_s_paths_over_two_edges_without_planes_are_the_edge_diffraction_s(
+    tmp_path: Path,
+) -> None:
+    """In the w scene with the screen's top at 0.62 m (second_order), each of the edge
+    diffraction's paths over two edges is among the fade's, which goes over two edges
+    at two events of a candidate specular path, and has its waves bit for bit: over the
+    roof's edge at x = 0 and the screen's top, D(E0, E), and over the roof's far edge
+    and the top, D(F, E), among them. The fade has D(E0, E) from the direct sound's one
+    leg and from the path off the roof (at its reflection, the roof's face in its place,
+    and its leg after it). D(E0, E)'s terms off the roof at E0 (with the incident wave,
+    the wave off face 0 and that off face n at the top) are +0.2265-0.0394j,
+    -0.0135+0.0164j and -0.0155+0.0188j of the direct sound at 63 Hz (DESIGN.md section
+    7, from the edge diffraction's probe)."""
+    quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, 0.62)
+    got = _pairs_captured(_rigid_room(tmp_path, "w", quads, SOURCE, LISTENER))
+    fade = got["fade"]
+    e0, f, e = (_edge(fade.edges, x, z) for x, z in ((0.0, 0.0), (9.0, 0.0), (10.0, 0.62)))
+    assert {(e0, e), (f, e)} <= _each_ed_pair_is_the_fade_s(got)
+    chain, (way,) = _fade_pair(got, ((e0, e), ((), (), ())))
+    assert {(0, 0), (1, 2)} <= _events(got, chain)
+    k = fade.d.wavenumber[0]
+    distance = np.sqrt(np.sum(np.subtract(LISTENER, SOURCE) ** 2))
+    direct = np.exp(-1j * k * distance) / (np.sqrt(4.0 * np.pi) * distance)
+    waves = got["doubles"]["chains"]["terms"]["waves"]
+    row = np.mean(waves[way, 1, :, 0] / direct, axis=1)
+    expected = [0.2265 - 0.0394j, -0.0135 + 0.0164j, -0.0155 + 0.0188j]
+    np.testing.assert_allclose(row, expected, rtol=0.0, atol=6e-5)
+
+
+def test_the_path_over_the_facade_s_end_and_the_garden_wall_is_the_edge_diffraction_s() -> None:
+    """The street example's car at x = -41.61 m, heard in the garden (second_order): at
+    the path off the offices' façade, its reflection near the façade's end (edge 10, its
+    face in the façade's place taking the reflection's) and its leg after it past the
+    garden wall (edge 16) give the fade's path over the two edges, whose terms off that
+    face at edge 10 are the edge diffraction's D(10, 16)'s row of that face, bit for bit;
+    so are all the edge diffraction's paths over two edges there."""
+    scene = Scene.from_yaml(EXAMPLES / "street" / "scene.yaml")
+    simulation = scene.simulation
+    early = simulation.early.model_copy(update={"diffraction": "second_order"})
+    car = next(s for s in scene.sources if s.name == "car")
+    car = car.model_copy(update={"position": (-41.61, -2.0, 0.05), "trajectory": None})
+    garden = [item for item in scene.listeners if item.name == "garden"]
+    scene = scene.model_copy(
+        update={
+            "simulation": simulation.model_copy(update={"early": early}),
+            "sources": [car.model_copy(update={"enabled": True})],
+            "listeners": garden,
+        }
+    )
+    got = _pairs_captured(Room.from_scene(scene))
+    assert (10, 16) in _each_ed_pair_is_the_fade_s(got)
+    chain, (way,) = _fade_pair(got, ((10, 16), ((), (), ())))
+    assert (1, 2) in _events(got, chain)
+    fade, doubles = got["fade"], got["doubles"]
+    model = fade.model
+    # The candidate path's planes (numbered as EdgeFade._table numbers the paths).
+    planes = np.concatenate([go["planes"][:, :1] for k, go in got["candidates"] if k])
+    first = sum(len(go["planes"]) for k, go in got["candidates"] if not k)
+    (path,) = set(doubles["path"][(doubles["number"] == chain) & (doubles["at"][:, 0] == 1)])
+    facade = model.geometric_plane[planes[path - first, 0]]
+    (side,) = np.flatnonzero(model.geometric_plane[fade.edges.plane[10]] == facade)
+    out, w = _ed_pair(got, 10, 16)
+    ed = out["first"][w, 1 + side, None] * out["second"][w] * out["common"][w, None]
+    np.testing.assert_array_equal(doubles["chains"]["terms"]["waves"][way, 1 + side], ed)
+
+
+@pytest.mark.parametrize("end", [0.25, -0.25], ids=["over_it", "short_of_it"])
+def test_a_path_over_two_tops_off_a_ceiling_is_the_path_over_them_unfolded(
+    tmp_path: Path, end: float
+) -> None:
+    """A ceiling 1 m over two thin screens 2 m apart (tops at z = 0, x = -1 and 1), the
+    source and the listener 3 m below the tops, 2 m before the first and past the
+    second: the specular path off the ceiling is stopped by both screens, and at its two
+    legs the fade goes over the two tops with the ceiling between them. That path (S,
+    E6, [ceiling], E10, L) is the edge diffraction's path over the first top and the
+    second mirrored in the ceiling's plane, in the scene with the second screen and the
+    listener mirrored there and no ceiling, bit for bit (each edge's waves in its own
+    frame), where it reflects at the ceiling's middle (x = 0), on the ceiling, which
+    runs on to x = 0.25. Where the ceiling ends at x = -0.25, that path is not there."""
+    height, z = 1.0, -3.0
+    extent = edge_diffraction.EXTENT
+    ceiling = [[(-extent, -extent, height), (-extent, extent, height), (end, extent, height),
+                (end, -extent, height)]]  # fmt: skip
+    screens = edge_diffraction.screen_quads(-1.0) + edge_diffraction.screen_quads(1.0)
+    room = _rigid_room(tmp_path, "ceiling", ceiling + screens, (-3.0, 0.0, z), (3.0, 0.0, z))
+    got = _pairs_captured(room)
+    model, doubles = got["fade"].model, got["doubles"]
+    e6, e10 = _edge(got["fade"].edges, -1.0, 0.0), _edge(got["fade"].edges, 1.0, 0.0)
+    assert (e6, e10) == (6, 10)
+    over = _plane(model, 2, height)
+    off_ceiling = [model.geometric_plane[model.face_plane[f]].tolist() for f in got["paths"].faces]
+    assert [over] not in off_ceiling
+    chain, ways = _fade_pair(got, ((e6, e10), ((), (over,), ())))
+    assert (0, 2) in _events(got, chain)
+    if end < 0:
+        assert not doubles["chains"]["exists"][chain] and len(ways) == 0
+        return
+    np.testing.assert_array_equal(
+        doubles["chains"]["geometry"]["reflected"][chain, 1, 0], [0.0, 0.0, height]
+    )
+    mirrored = [[(1.0, -extent, 2 * height + extent), (1.0, extent, 2 * height + extent),
+                 (1.0, extent, 2 * height), (1.0, -extent, 2 * height)]]  # fmt: skip
+    quads = edge_diffraction.screen_quads(-1.0) + mirrored
+    unfolded = _pairs_captured(
+        _rigid_room(tmp_path, "unfolded", quads, (-3.0, 0.0, z), (3.0, 0.0, 2 * height - z))
+    )
+    edges = unfolded["fade"].edges
+    out, w = _ed_pair(unfolded, _edge(edges, -1.0, 0.0), _edge(edges, 1.0, 2 * height))
+    (way,) = ways
+    _same_pair(doubles["chains"]["terms"], way, out, w)
+
+
+@pytest.mark.parametrize("absorbing", [False, True], ids=["rigid", "absorbing"])
+def test_a_path_over_two_edges_off_a_wall_before_them_is_the_path_from_the_source_s_image(
+    tmp_path: Path, absorbing: bool
+) -> None:
+    """The w scene with the screen's top at 0.66 m and a wall 5 m high behind the source
+    (x = -11, second_order): at the leg after the wall of the specular path off the wall
+    the fade goes over the roof's edge at x = 0 and the screen's top, and that path (S,
+    [wall], E0, E, L) is the edge diffraction's path over the two edges from the source
+    mirrored in the wall, in the w scene without the wall, bit for bit, though the
+    straight way from E0 to the source's image is through the wall. With an absorbing
+    wall, what all its terms share also takes the wall's reflection: what the wall
+    keeps, sqrt((1 - absorption) (1 - scattering)), and in the bands that add in
+    pressure the phase of its reflection at the angle the path meets it at."""
+    top = 0.66
+    quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, top)
+    groups = [("hard", quads), ("wall" if absorbing else "hard", _WALL_BEHIND)]
+    source = {"position": list(SOURCE)}
+    got = _pairs_captured(_grouped_room(tmp_path, "wall", groups, "second_order", source,
+                                        LISTENER))  # fmt: skip
+    fade, doubles = got["fade"], got["doubles"]
+    model = fade.model
+    e0, e = _edge(fade.edges, 0.0, 0.0), _edge(fade.edges, 10.0, top)
+    chain, (way,) = _fade_pair(got, ((e0, e), ((_plane(model, 0, -11.0),), (), ())))
+    assert (2, 2) in _events(got, chain)
+    image = (-12.0, 0.0, 1.0)
+    mirrored = _pairs_captured(_rigid_room(tmp_path, "image", quads, image, LISTENER))
+    edges = mirrored["fade"].edges
+    out, w = _ed_pair(mirrored, _edge(edges, 0.0, 0.0), _edge(edges, 10.0, top))
+    terms = doubles["chains"]["terms"]
+    if not absorbing:
+        _same_pair(terms, way, out, w)
+        return
+    for name in ("first", "second", "angle1", "angle2", "kl1", "kl2", "distance"):
+        np.testing.assert_array_equal(terms[name][way], out[name][w], err_msg=name)
+    geometry = doubles["chains"]["geometry"]
+    face, at = geometry["faces"][chain, 0, 0], geometry["reflected"][chain, 0, 0]
+    leg = at - np.array(SOURCE)
+    cosine = abs(leg[0]) / np.sqrt(np.sum(leg**2))
+    kept = np.sqrt((1.0 - np.array(WALL["absorption"])) * (1.0 - WALL["scattering"]))
+    phase = np.ones(out["common"][w].shape, dtype=complex)
+    coherent = fade.d.coherent
+    phase[:coherent] = reflection_phases(model, np.array([face]), np.array([cosine]), coherent)[0]
+    expected = out["common"][w] * kept[:, None] * phase
+    np.testing.assert_allclose(terms["common"][way], expected, rtol=1e-12, atol=0.0)

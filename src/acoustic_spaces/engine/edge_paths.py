@@ -138,6 +138,28 @@ def once(keys: dict) -> tuple[np.ndarray, np.ndarray]:
     return valid[first[order]], number
 
 
+def find(keys: dict, among: dict) -> np.ndarray:
+    """For each chain of ``keys`` (from :func:`chain_keys`), the first chain of ``among``
+    (keys over as many edges) with its key, or -1, also for a chain without a key or
+    where only chains of ``among`` without a key have it."""
+    width = max(keys["planes"].shape[2], among["planes"].shape[2])
+
+    def rows(found: dict) -> np.ndarray:
+        planes = found["planes"]
+        planes = np.pad(planes, ((0, 0), (0, 0), (0, width - planes.shape[2])), constant_values=-1)
+        return np.column_stack([found["edges"], planes.reshape(len(planes), -1)])
+
+    out = np.full(len(keys["edges"]), -1, dtype=np.int64)
+    valid, asked = np.flatnonzero(among["ok"]), np.flatnonzero(keys["ok"])
+    if not (len(valid) and len(asked)):
+        return out
+    both = np.concatenate([rows(among)[valid], rows(keys)[asked]])
+    _, first, inverse = np.unique(both, axis=0, return_index=True, return_inverse=True)
+    at = first[inverse.reshape(-1)[len(valid) :]]
+    out[asked] = np.where(at < len(valid), valid[np.minimum(at, len(valid) - 1)], -1)
+    return out
+
+
 def key_tuples(keys: dict) -> list:
     """Each key of ``keys`` (from :func:`chain_keys`) as a tuple, (the edges, the runs),
     each run a tuple of its planes; None for a chain without a key."""
