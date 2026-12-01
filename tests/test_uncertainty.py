@@ -1688,7 +1688,9 @@ def _watched(patch: pytest.MonkeyPatch) -> tuple[list, list]:
 
     def ended(self) -> None:
         close(self)
-        closed.append(self._done.value)
+        # Without the lock, as _Workers reads it: a process killed while it held the
+        # lock never gives it back, and reading through it would wait for ever.
+        closed.append(self._done.get_obj().value)
 
     patch.setattr(uncertainty._Workers, "__init__", made)
     patch.setattr(uncertainty._Workers, "close", ended)

@@ -432,6 +432,10 @@
 - Changed: CI runs the tests on Windows and on the Intel Mac in two parts side by side,
   a job each, as under the sanitizers: in one job they took up to 112 of the Test step's
   120 minutes on Windows and 117 on the Intel Mac, and ran out of them on slower runners.
+- Fixed: the test that kills a worker process of the uncertainty's draws read the count
+  of the draws done through its lock, which the killed process may have held: the job
+  then waited until CI's limit (macOS, Python 3.10). It reads it without the lock, as
+  the draws themselves do.
 
 ## 4.3.0
 
