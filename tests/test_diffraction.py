@@ -2767,6 +2767,141 @@ def test_lines_that_meet_turn_the_path_down_quietly() -> None:
     assert not ok[0] and np.isfinite(t1[0]) and np.isfinite(t2[0])
 
 
+def _newton_in_turn(a, d1, b, d2, source, listener, iterations=50):
+    """Newton's method for :func:`_shortest` taken plainly: from the points nearest the
+    middle of ``source`` and ``listener`` every row takes every step with the whole batch
+    until, before one, every row's slopes are below 1e-12; a step that makes the path
+    longer is halved one halving at a time, at most 30 times. Also how many steps the
+    batch took."""
+
+    def legs(t1, t2):
+        p1 = a + t1[:, None] * d1
+        p2 = b + t2[:, None] * d2
+        return p1 - source, p2 - p1, listener - p2
+
+    def length(t1, t2):
+        return sum(np.linalg.norm(x, axis=1) for x in legs(t1, t2))
+
+    middle = 0.5 * (source + listener)
+    t1 = np.einsum("ij,ij->i", middle - a, d1)
+    t2 = np.einsum("ij,ij->i", middle - b, d2)
+    cross = np.einsum("ij,ij->i", d1, d2)
+    steps = 0
+    for _ in range(iterations):
+        steps += 1
+        u, v, w = legs(t1, t2)
+        r0, r1, r2 = (np.maximum(np.linalg.norm(x, axis=1), 1e-300) for x in (u, v, w))
+        u1, v1 = np.einsum("ij,ij->i", d1, u) / r0, np.einsum("ij,ij->i", d1, v) / r1
+        v2, w2 = np.einsum("ij,ij->i", d2, v) / r1, np.einsum("ij,ij->i", d2, w) / r2
+        g1, g2 = u1 - v1, v2 - w2
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+            h11 = (1.0 - u1**2) / r0 + (1.0 - v1**2) / r1
+            h22 = (1.0 - v2**2) / r1 + (1.0 - w2**2) / r2
+            h12 = -(cross - v1 * v2) / r1
+            det = h11 * h22 - h12**2
+            solve = det > 1e-12 * np.maximum(h11 * h22, 1e-300)
+            s1 = np.where(solve, -(h22 * g1 - h12 * g2) / det, -g1 / np.maximum(h11, 1e-12))
+            s2 = np.where(solve, -(h11 * g2 - h12 * g1) / det, -g2 / np.maximum(h22, 1e-12))
+        now = r0 + r1 + r2
+        scale = np.ones(len(t1))
+        for _ in range(30):
+            worse = length(t1 + scale * s1, t2 + scale * s2) > now * (1.0 + 1e-15)
+            if not worse.any():
+                break
+            scale = np.where(worse, 0.5 * scale, scale)
+        t1, t2 = t1 + scale * s1, t2 + scale * s2
+        if np.all(np.maximum(np.abs(g1), np.abs(g2)) < 1e-12):
+            break
+    u, v, w = legs(t1, t2)
+    r0, r1, r2 = (np.maximum(np.linalg.norm(x, axis=1), 1e-300) for x in (u, v, w))
+    g1 = np.einsum("ij,ij->i", d1, u) / r0 - np.einsum("ij,ij->i", d1, v) / r1
+    g2 = np.einsum("ij,ij->i", d2, v) / r1 - np.einsum("ij,ij->i", d2, w) / r2
+    return t1, t2, np.maximum(np.abs(g1), np.abs(g2)) < 1e-8, steps
+
+
+def _line_pairs(count, seed):
+    """``count`` random pairs of lines (a point and a unit direction each), and a source
+    and a listener for each, round them."""
+    rng = np.random.default_rng(seed)
+
+    def directions():
+        d = rng.normal(size=(count, 3))
+        return d / np.linalg.norm(d, axis=1)[:, None]
+
+    a, d1 = rng.uniform(-5.0, 5.0, (count, 3)), directions()
+    b, d2 = rng.uniform(-5.0, 5.0, (count, 3)), directions()
+    source, listener = rng.uniform(-20.0, 20.0, (2, count, 3))
+    return [a, d1, b, d2, source, listener]
+
+
+#: Pairs of lines (a, d1, b, d2) with a source and a listener. A house's upright corner
+#: edge and its roof's edge meet at the corner, where the shortest path over both is
+#: drawn ("corner"), also with the legs from the source and to the listener square to
+#: their edges there ("square"). An edge with itself, the source and the listener level
+#: ("one line"), and two edges in a row ("in a row"). In the street example the houses'
+#: front top edge and their end's top edge, which meet at the corner (10, 6, 9), seen from
+#: the car's image in the offices' façade at x = -41.61 m ("garden"): Newton's method
+#: stops at that corner, though the shortest path is 2.1 m from it.
+_CORNER = [(0, 0, 0), (0, 0, 1), (0, 0, 10), (1, 0, 0)]
+_PAIRS = {
+    "corner": [*_CORNER, (-8, -6, 3), (6, 8, 14)],
+    "square": [*_CORNER, (-8, -6, 10), (0, 8, 14)],
+    "one line": [(0, 0, 0), (0, 0, 1), (0, 0, 0), (0, 0, 1), (-10, 0, 1), (15, -6, 1)],
+    "in a row": [(0, 0, 2), (1, 0, 0), (5, 0, 2), (1, 0, 0), (2, -5, 0), (8, 5, 1)],
+    "garden": [(-30, 6, 9), (1, 0, 0), (10, 6, 9), (0, 1, 0), (-41.61, -10, 0.05), (28, 14, 1.6)],
+}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [(), ("one line",), ("corner",), ("corner", "square", "one line", "in a row", "garden")],
+)
+def test_newton_s_halvings_tried_at_once_give_the_steps_taken_in_turn(extra: tuple) -> None:
+    """_shortest tries the halvings of a step all at once, takes no more steps for a row
+    that a step leaves where it was, and does not solve for the rows whose shortest path
+    runs through the point where the lines meet (_at_meeting): every other row comes out
+    bit for bit as when every row takes every step with the whole batch and each halving
+    is tried in turn. The batch stops once every row's slopes are below 1e-12, also with
+    an edge paired with itself, whose path is found at once; with a house's corner left
+    out, whose slopes never get there, it takes all 50 steps."""
+    from acoustic_spaces.engine.diffraction import _at_meeting, _shortest
+
+    lines = _line_pairs(200, seed=1)
+    lines = [np.vstack([x, *(_PAIRS[name][i] for name in extra)]) for i, x in enumerate(lines)]
+    t1, t2, ok = _shortest(*lines, tolerance=1e-7)
+    in_turn1, in_turn2, in_turn_ok, steps = _newton_in_turn(*lines)
+    left_out = _at_meeting(*lines, 1e-7)
+    assert np.flatnonzero(left_out).tolist() == ([200] if "corner" in extra else [])
+    assert steps == 50 if "corner" in extra else steps < 20
+    assert not ok[left_out].any() and not in_turn_ok[left_out].any()
+    np.testing.assert_array_equal(t1[~left_out], in_turn1[~left_out])
+    np.testing.assert_array_equal(t2[~left_out], in_turn2[~left_out])
+    np.testing.assert_array_equal(ok, in_turn_ok)
+    assert ok[:200].all() and ok[200:].tolist() == [name == "one line" for name in extra]
+
+
+def test_paths_through_the_point_where_two_lines_meet_are_not_solved_for() -> None:
+    """Where two lines meet and the shortest path over both is drawn to that point, with
+    no length between them, Newton's method never finds it: _shortest leaves such rows
+    out (_at_meeting), keeps their starting points and does not find them. Kept are the
+    same lines seen with the legs square to their edges at the corner (where Newton's
+    method could stop), an edge with itself, edges in a row, lines that meet where the
+    shortest path is elsewhere (the street's corner), parallel lines apart and lines
+    1 mm apart."""
+    from acoustic_spaces.engine.diffraction import _at_meeting, _shortest
+
+    apart = [(0, 0, 2), (1, 0, 0), (0, 3, 2), (1, 0, 0), (2, -5, 0), (8, 5, 1)]
+    near = [*_CORNER[:2], (0, 0.001, 10), _CORNER[3], *_PAIRS["corner"][4:]]
+    rows = [*_PAIRS.values(), apart, near]
+    lines = [np.array([row[i] for row in rows], float) for i in range(6)]
+    assert _at_meeting(*lines, 1e-7).tolist() == [True] + [False] * 6
+    t1, t2, ok = _shortest(*lines, tolerance=1e-7)
+    middle = 0.5 * (lines[4] + lines[5])
+    assert t1[0] == np.einsum("ij,ij->i", middle - lines[0], lines[1])[0]
+    assert t2[0] == np.einsum("ij,ij->i", middle - lines[2], lines[3])[0]
+    assert ok.tolist() == [False, False, True, False, False, True, True]
+
+
 # -- the ends of edges ----------------------------------------------------------------
 
 

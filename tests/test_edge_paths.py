@@ -2398,3 +2398,22 @@ def test_with_edge_paths_a_path_over_two_edges_whose_lines_meet_is_found_by_the_
         levels.append(10.0 * np.log10(total_energy(early_paths(moved))))
     before, after = np.diff(levels, axis=0)
     assert np.abs(after - before).max() < 0.25
+
+
+def test_the_bisection_does_not_seek_paths_through_the_point_where_the_lines_meet() -> None:
+    """_shortest_by_bisection leaves out the rows whose shortest path runs through the
+    point where the lines meet (_at_meeting: a house's corner edge and its roof's edge,
+    which meet where the path is drawn): they are not found. On the street's corner it
+    finds the path 2.1 m from the corner, bit for bit as without the other row beside it."""
+    from acoustic_spaces.engine.diffraction import _shortest_by_bisection
+
+    rows = [
+        [(0, 0, 0), (0, 0, 1), (0, 0, 10), (1, 0, 0), (-8, -6, 3), (6, 8, 14)],
+        [(-30, 6, 9), (1, 0, 0), (10, 6, 9), (0, 1, 0), (-41.61, -10.0, 0.05), (28.0, 14.0, 1.6)],
+    ]
+    lines = [np.array([row[i] for row in rows], float) for i in range(6)]
+    t1, t2, found = _shortest_by_bisection(*lines, tolerance=1e-7)
+    assert found.tolist() == [False, True]
+    alone = _shortest_by_bisection(*(x[1:] for x in lines), tolerance=1e-7)
+    assert (t1[1], t2[1], found[1]) == (alone[0][0], alone[1][0], alone[2][0])
+    np.testing.assert_allclose([t1[1], t2[1]], [37.87, 0.789], atol=2e-3)
