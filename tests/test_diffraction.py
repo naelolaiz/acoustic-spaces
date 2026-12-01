@@ -995,6 +995,93 @@ def test_re_weighting_turns_the_phase_of_reflections_on_the_way_round_an_edge(
     np.testing.assert_allclose(guess.spectrum, fresh.spectrum, rtol=0, atol=1e-12)
 
 
+def _combos_tested(diffraction: EdgeDiffraction, listener, max_delay_s: float) -> dict:
+    """The local variables of EdgeDiffraction._combos as it returns: every path over one
+    edge it tests for obstructions, its verdict on each (``ok``), and the points and
+    faces it reflects them at."""
+    tested = {}
+    code = EdgeDiffraction._combos.__code__
+
+    def local(frame, event, arg):
+        if event == "return":
+            tested.update(frame.f_locals)
+        return local
+
+    def calls(frame, event, arg):
+        return local if event == "call" and frame.f_code is code else None
+
+    before = sys.gettrace()
+    sys.settrace(calls)
+    try:
+        diffraction._combos(listener, max_delay_s)
+    finally:
+        sys.settrace(before)
+    return tested
+
+
+def test_a_chain_over_one_edge_is_clear_where_the_path_over_the_edge_is(tmp_path: Path) -> None:
+    """EdgeDiffraction._chain_clear, given each path over one edge that _combos tests as
+    a chain (the source, the edge's point, the listener, and the plane each leg reflects
+    off), keeps the paths _combos keeps and drops those it drops, and reflects those it
+    keeps at the same points off the same faces: past a thin screen with a wall behind
+    the source, and in the w scene (a roof 9 m long, a thin screen 1 m past it with its
+    top at 0.62 m, the source and the listener 1 m above the roof's plane)."""
+    scenes = {
+        "screen_wall": (
+            edge_diffraction.screen_quads(0.0) + edge_diffraction.screen_quads(-6.0, 5.0),
+            (-5.0, 0.0, -1.0),
+            (5.0, 0.0, -1.0),
+        ),
+        "w": (
+            edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, 0.62),
+            (-10.0, 0.0, 1.0),
+            (15.0, 0.0, 1.0),
+        ),
+    }
+    for name, (quads, source, listener) in scenes.items():
+        room = edge_diffraction._room(tmp_path, name, quads, source, listener)
+        source, listener = np.array(source), np.array(listener)
+        diffraction = EdgeDiffraction(
+            TraceModel.from_room(room),
+            source,
+            speed_of_sound=room.speed_of_sound(),
+            air=np.zeros(8),
+            mode="first_order",
+        )
+        tested = _combos_tested(diffraction, listener, 1.0)
+        edge, kind, kept = tested["edge"], tested["kind"], tested["ok"]
+        count = len(edge)
+        points = np.stack(
+            [
+                np.broadcast_to(source, (count, 3)),
+                tested["point"],
+                np.broadcast_to(listener, (count, 3)),
+            ],
+            axis=1,
+        )
+        # Kind 1 reflects before the edge, 2 after it, 3 both (plane, then plane2).
+        planes = np.full((count, 2, 1), -1, dtype=np.int64)
+        planes[:, 0, 0] = np.where((kind == 1) | (kind == 3), tested["plane"], -1)
+        planes[:, 1, 0] = np.where(kind == 2, tested["plane"], -1)
+        planes[kind == 3, 1, 0] = tested["plane2"][kind == 3]
+        ok, where, faces = diffraction._chain_clear(
+            points, planes, edge[:, None], tested["t_k"][:, None]
+        )
+        assert kept.any() and not kept.all(), name  # paths kept and paths dropped
+        np.testing.assert_array_equal(ok, kept)
+        reflected = 0
+        for leg, at, face, kinds in (
+            (0, "bounce", "reflected", (1, 3)),
+            (1, "bounce", "reflected", (2,)),
+            (1, "bounce2", "reflected2", (3,)),
+        ):
+            rows = np.flatnonzero(kept & np.isin(kind, kinds))
+            np.testing.assert_array_equal(where[rows, leg, 0], tested[at][rows])
+            np.testing.assert_array_equal(faces[rows, leg, 0], tested[face][rows])
+            reflected += len(rows)
+        assert reflected > 0, name  # off the wall, and off the roof
+
+
 # -- over two edges -------------------------------------------------------------------
 
 # The level over a 1 m thick barrier (dB re the direct sound in free field), from the

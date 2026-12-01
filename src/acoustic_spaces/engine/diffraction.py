@@ -2073,6 +2073,115 @@ class EdgeDiffraction:
             "t_line": t_line[sel],
         }
 
+    def _chain_clear(self, points, planes, edges, t):
+        """Whether each path over edges in turn is unobstructed, with each reflection on
+        a face of its plane, by the tests :meth:`_combos` makes of a path over one edge,
+        for any number of edges and of reflections on each leg. ``points`` (n, k + 2, 3):
+        the source, the points on the k >= 1 ``edges`` (n, k), ``t`` (n, k) along them,
+        and the listener; ``planes`` (n, k + 1, m): the planes each leg reflects off in
+        turn, from the source on, padded with -1.
+
+        The rays start just off each edge (:meth:`_ray_starts`). A leg that reflects off
+        nothing is clear from the ray start to the source or the listener
+        (:func:`_clear`), or from one edge's ray start to the next one's
+        (:func:`_clear_along`). A leg that reflects is unfolded from the edge it touches
+        (from the first of two): the ray heads for the image of the leg's other end, hits
+        a face of the plane next to the edge first, then one of each plane in turn, and
+        sees that end from the last (:func:`_reflect_all`); at the plane next to the edge
+        the edge's point itself is tried where the ray's start does not stand for it, as
+        :meth:`_combos` does. Also (n, k + 1, m, 3) the points the rays hit the planes at
+        and (n, k + 1, m) the faces they hit, in the order of ``planes``, -1 where none."""
+        model, holding = self.model, self.holding
+        tolerance, offset = _TOLERANCE * self.size, self.offset
+        count, k = edges.shape
+        width = planes.shape[2]
+        ok = np.ones(count, dtype=bool)
+        where = np.zeros((count, k + 1, width, 3))
+        faces = np.full((count, k + 1, width), -1, dtype=np.int64)
+        starts = [self._ray_starts(edges[:, j], t[:, j], points[:, j + 1]) for j in range(k)]
+        for leg in range(k + 1):
+            # The edge the leg is tested from (the one it leads to from the source, else
+            # the one it leaves) and the end it heads for (the source, the listener, or
+            # the next edge's ray start).
+            j = max(leg - 1, 0)
+            edge = edges[:, j]
+            start, along, cornered = starts[j]
+            if leg == 0:
+                end = points[:, 0]
+            elif leg == k:
+                end = points[:, k + 1]
+            else:
+                end = starts[leg][0]
+            # The leg's planes in the order the ray meets them: back to the source on the
+            # first leg.
+            sequence = planes[:, leg]
+            order = np.broadcast_to(np.arange(width), sequence.shape)
+            if leg == 0:
+                held = (sequence >= 0).sum(axis=1)[:, None]
+                order = np.where(order < held, held - 1 - order, order)
+                sequence = np.take_along_axis(sequence, order, axis=1)
+            via = (sequence >= 0).any(axis=1)
+            rows = np.flatnonzero(ok & ~via)
+            if len(rows) and 0 < leg < k:
+                beside = np.hstack([holding[edge[rows]], holding[edges[rows, leg]]])
+                ok[rows] = _clear_along(model, start[rows], end[rows], tolerance, beside)
+            elif len(rows):
+                ok[rows] = _clear(model, start[rows], end[rows], beside=holding[edge[rows]])
+            rows = np.flatnonzero(ok & via)
+            if not len(rows):
+                continue
+            through, target = sequence[rows], end[rows]
+            images = np.zeros((len(rows), width, 3))
+            image = target.copy()
+            for i in reversed(range(width)):
+                mirrored = np.flatnonzero(through[:, i] >= 0)
+                image[mirrored] = model.mirror(image[mirrored], through[mirrored, i])
+                images[:, i] = image
+            # A ray start beside a corner within the rays' reach of the plane next to the
+            # edge moves just inside the end (_combos).
+            begin, ahead = start[rows], along[rows]
+            plane = through[:, 0]
+            level = np.flatnonzero(cornered[rows] >= 0)
+            if len(level):
+                at = rows[level]
+                corner = np.where(
+                    (cornered[at] == 0)[:, None],
+                    self.edges.start[edge[at]],
+                    self.edges.end[edge[at]],
+                )
+                gap = np.abs(
+                    np.einsum("ij,ij->i", model.plane_normal[plane[level]], corner)
+                    - model.plane_offset[plane[level]]
+                )
+                level, at = level[gap <= 2.0 * offset], at[gap <= 2.0 * offset]
+                if len(level):
+                    begin[level], ahead[level], _ = self._ray_starts(
+                        edge[at], t[at, j], points[at, j + 1], at_corners=False
+                    )
+            hit, met, face = _reflect_all(
+                model, begin, images, through, target, holding[edge[rows]]
+            )
+            # Where the ray's start does not stand for the edge's point, the face of the
+            # plane next to the edge is looked for where the line from the point to the
+            # image crosses the plane (_combos).
+            at_edge = points[rows, j + 1]
+            normal = model.plane_normal[plane]
+            height = np.einsum("ij,ij->i", normal, at_edge) - model.plane_offset[plane]
+            beyond = np.einsum("ij,ij->i", normal, images[:, 0]) - model.plane_offset[plane]
+            across = (height * beyond < 0.0) & (np.abs(height) > tolerance)
+            share = np.where(across, height / np.where(across, height - beyond, 1.0), 0.0)
+            crossing = at_edge + share[:, None] * (images[:, 0] - at_edge)
+            recheck = hit & (np.abs(height) <= offset)
+            far = np.flatnonzero(hit & across & ~recheck & (ahead == 0.0))
+            if len(far):
+                recheck[far[~_over(model, face[far, 0], crossing[far])]] = True
+            for i in np.flatnonzero(recheck):
+                hit[i] = _face_at(model, int(plane[i]), crossing[i], tolerance) >= 0
+            ok[rows] = hit
+            where[rows[:, None], leg, order[rows]] = met
+            faces[rows[:, None], leg, order[rows]] = face
+        return ok, where, faces
+
     def _single(
         self, listener, paths: EarlyReflections, c: dict, clusters, start: int, left_out=None
     ) -> dict:
@@ -3988,6 +4097,48 @@ def _reflect(model: TraceModel, start, image, plane, end, beside=None):
         model, where, direction, length * (1.0 - 1e-9), np.where(hit, face, -1)
     )
     return hit & (blocked < 0), where, np.where(hit, face, -1)
+
+
+def _reflect_all(model: TraceModel, start, images, planes, end, beside=None):
+    """:func:`_reflect` off several planes in turn: rays from ``start`` towards
+    ``images[:, 0]`` that first hit a face of ``planes[:, 0]``, from there head for
+    ``images[:, 1]`` and first hit a face of ``planes[:, 1]``, and so on (``planes``
+    (n, m), padded with -1; ``images`` (n, m, 3): ``end`` mirrored in the ray's planes
+    from its last back to that one), and see ``end`` from the last. On the way to the
+    first plane they pass the faces of the other planes ``beside`` (n, k) lists for each
+    ray. Whether each ray does; the points (n, m, 3) it hits (at the plane it misses,
+    the point it left from; zero after that) and the faces (n, m) of those planes, -1
+    where none. With one plane, the operations of :func:`_reflect`."""
+    n, width = planes.shape
+    points = np.zeros((n, width, 3))
+    faces = np.full((n, width), -1, dtype=np.int64)
+    hit = np.ones(n, dtype=bool)
+    point = np.array(start, dtype=float)
+    left = np.full(n, -1, dtype=np.int64)  # the face each ray leaves from
+    for j in range(width):
+        rows = np.flatnonzero(hit & (planes[:, j] >= 0))
+        if not len(rows):
+            break
+        plane = planes[rows, j]
+        delta = images[rows, j] - point[rows]
+        length = np.linalg.norm(delta, axis=1)
+        direction = delta / np.maximum(length, 1e-300)[:, None]
+        passed = None
+        if beside is not None and j == 0:
+            passed = np.where(beside[rows] == plane[:, None], -1, beside[rows])
+        t, face = _first_solid(model, point[rows], direction, length, left[rows], beside=passed)
+        met = (face >= 0) & (model.face_plane[np.maximum(face, 0)] == plane)
+        point[rows] = point[rows] + direction * np.where(met, t, 0.0)[:, None]
+        points[rows, j] = point[rows]
+        faces[rows, j] = np.where(met, face, -1)
+        hit[rows], left[rows] = met, face
+    rows = np.flatnonzero(hit)
+    delta = end[rows] - point[rows]
+    length = np.linalg.norm(delta, axis=1)
+    direction = delta / np.maximum(length, 1e-300)[:, None]
+    _, blocked = _first_solid(model, point[rows], direction, length * (1.0 - 1e-9), left[rows])
+    hit[rows] = blocked < 0
+    return hit, points, faces
 
 
 def _image_sources(listener: np.ndarray, paths: EarlyReflections) -> np.ndarray:
