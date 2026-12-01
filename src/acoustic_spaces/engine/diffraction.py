@@ -2520,6 +2520,72 @@ class EdgeDiffraction:
             "in_line": on_ways,
         }
 
+    def _twins(self, single, clusters, start, twin, wave, partner, partner_wave, exact1):
+        """With the source exactly in the plane of the face that two coupled corners of a
+        solid share (where ``exact1``; else the listener), the paths over the far corner
+        alone (``twin``, :func:`_plane_twins`) count their term of the face's reflection
+        (wave ``wave``), on the lit side with its path not found, and take back the term
+        of the path over the near corner alone (``partner``, ``partner_wave``) on the dark
+        side: as just off the plane on the face's side, where the edge fade adds it. So do
+        their copies reflected off planes that leave the source (or the listener) in the
+        face's plane, such as the ground under a wall the source stands in line with,
+        with the same copies of the path over the near corner. In the bands that add in
+        energy the term goes into the wave of the term it takes back. ``single`` (from
+        :meth:`_single`) is changed in place; its rows in ``clusters`` end at ``start``."""
+        c = single["c"]
+        edge, kind, plane, plane2 = c["edge"], c["kind"], c["plane"], c["plane2"]
+        n = self.edges.wedge[edge]
+        tol = _TOLERANCE * self.size
+        rho_r = c["r2"] * np.clip(c["rho_s"] / c["r1"], 1e-12, 1.0)
+        found = {}
+        for i in np.flatnonzero(twin >= 0):
+            first, other, w, pw = twin[i], partner[i], wave[i], partner_wave[i]
+            for j in np.flatnonzero(edge == edge[first]):
+                # Its source side (or listener side) in the face's plane still.
+                phi, rho = (c["phi_s"][j], c["rho_s"][j]) if exact1[i] else (c["phi_r"][j], rho_r[j])
+                if j != first and rho * np.sin(phi if w == 1 else n[j] * np.pi - phi) > tol:
+                    continue
+                if not single["lit"][j, w] or single["counted"][j, w]:
+                    continue
+                same = (edge == edge[other]) & (kind == kind[j]) & (plane == plane[j])
+                same &= plane2 == plane2[j]
+                if j == first:
+                    same = np.arange(len(edge)) == other
+                for m in np.flatnonzero(same):
+                    if single["lit"][m, pw] or not single["counted"][m, pw]:
+                        continue
+                    if single["keys"] is not None and single["keys"][m, pw] == _NO_WAVE:
+                        continue
+                    found.setdefault((int(j), int(w)), (int(m), int(pw)))
+                    break
+        if not found:
+            return
+        j, w = (np.array(v) for v in zip(*found.keys(), strict=True))
+        m, pw = (np.array(v) for v in zip(*found.values(), strict=True))
+        terms = single["waves"][j, w]  # (K, B, M)
+        single["counted"][j, w] = True
+        coherent = self.coherent
+        distance = single["distance"][j]
+        if coherent:
+            k = self.wavenumber[None, :coherent]
+            level = np.sqrt(single["energy"][j, :coherent])[:, :, None]
+            pressure = single["spectrum"][j] * level * np.exp(-1j * k * distance[:, None, None])
+            pressure = pressure + terms[:, :coherent]
+            single["energy"][j, :coherent] = np.mean(np.abs(pressure) ** 2, axis=2)
+            single["spectrum"][j] = self._spectrum(pressure, distance)
+        if clusters is not None:
+            late = slice(coherent, None)
+            rows = start - len(single["distance"]) + j
+            kept = single["kept"][m, pw]
+            clusters.add(rows, single["keys"][m, pw], kept * terms[:, late], distance)
+            sides = [side[j] for side in _sides(c)]
+            clusters.add(
+                rows,
+                clusters.diffracted(*(self._mirror(side) for side in sides)),
+                np.sqrt(np.maximum(1.0 - kept**2, 0.0)) * terms[:, late],
+                distance,
+            )
+
     def _double(
         self,
         listener,
@@ -2939,10 +3005,8 @@ class EdgeDiffraction:
         carried = counted & ~(lit1[:, :, None] & lit2[:, None, :] & exact[:, None, None])
         pressure = np.zeros((paths, *self.wavenumber.shape), dtype=complex)
         np.add.at(pressure, ways, (waves * carried[..., None, None]).sum(axis=(1, 2)))
-        twins = np.flatnonzero(twin >= 0)
-        if len(twins):
-            twin_terms = single["waves"][twin[twins], twin_wave[twins]]
-            np.add.at(pressure, ways[twins], twin_terms)
+        if np.any(twin >= 0):
+            self._twins(single, clusters, start, twin, twin_wave, partner, partner_wave, exact1)
         energy = np.zeros((paths, self.wavenumber.shape[0]))
         energy[:, : self.coherent] = np.mean(np.abs(pressure[:, : self.coherent]) ** 2, axis=2)
         if clusters is not None:
@@ -3006,24 +3070,6 @@ class EdgeDiffraction:
                     ),
                     np.sqrt(np.maximum(1.0 - kept_alone**2, 0.0)) * lone_term,
                     distance[stands],
-                )
-            # The term a path counts with the source or the listener in the plane of
-            # the face it runs along (above) takes back the other corner's: in the
-            # same wave, which continues as that one does.
-            if len(twins):
-                other = (partner[twins], partner_wave[twins])
-                kept_twin = single["kept"][other]
-                clusters.add(
-                    rows[twins],
-                    single["keys"][other],
-                    kept_twin * twin_terms[:, late],
-                    distance[twins],
-                )
-                clusters.add(
-                    rows[twins],
-                    clusters.diffracted(self._mirror(off1[0][twins]), self._mirror(off2[0][twins])),
-                    np.sqrt(np.maximum(1.0 - kept_twin**2, 0.0)) * twin_terms[:, late],
-                    distance[twins],
                 )
             for i in range(3):
                 for j in range(3):
