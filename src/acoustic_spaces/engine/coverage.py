@@ -43,6 +43,7 @@ from acoustic_spaces.engine.refracted import direct_times, refraction_for
 from acoustic_spaces.engine.simulate import (
     _as_room,
     _candidates,
+    _edge_candidates,
     _Edges,
     _max_partitions,
     _pick,
@@ -1017,7 +1018,19 @@ def _trace_part(
         coherent,
         both_sides=sim.early.diffraction_reflections == "both_sides",
         threads=threads,
-        candidates=candidates,
+        candidates=_edge_candidates(
+            candidates,
+            sim.early._edge_paths,
+            model,
+            position,
+            sim.early.method,
+            sim.early.max_order,
+            sim.early.rays,
+            threads,
+            edges,
+            sim.early.diffraction,
+        ),
+        max_order=sim.early.max_order,
         edge_paths=sim.early._edge_paths,
     )
     found, straight = [], []

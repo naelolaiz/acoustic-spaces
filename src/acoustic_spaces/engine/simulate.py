@@ -182,6 +182,7 @@ def _candidates(
     threads: int,
     edges: _Edges | None = None,
     diffraction: str = "none",
+    still: bool = False,
 ):
     """The plane sequences the early stage tests at each listener. With edge diffraction
     on, the rays' first reflections come with the planes of the faces of every
@@ -189,16 +190,39 @@ def _candidates(
     the terms at an edge continue the reflections off its faces, and the rays miss a
     face the source sees nearly edge-on, such as a wall whose plane it stands close to,
     or one behind an obstacle; outdoors also the ground's copies of the reflections off
-    those of walls (:meth:`_Edges.with_faces`)."""
+    those of walls (:meth:`_Edges.with_faces`). With ``still``, those it tests in still
+    air, whatever the atmosphere."""
     # Outdoors in still air the ground's bounces count for no order, as for the curved
     # paths in wind and temperature gradients (which start from straight ones here).
-    kinds = None if _bends(model) else plane_kinds(model)
+    kinds = plane_kinds(model) if still or not _bends(model) else None
     if method == "image_sources":
         return early_stage.exhaustive_candidates(model, source, order, kinds=kinds)
     found = early_stage.ray_traced_candidates(model, source, order, rays, threads, kinds)
     if found and edges is not None and diffraction != "none":
         found = edges.with_faces(source, found, order, kinds)
     return found
+
+
+def _edge_candidates(
+    candidates: list[np.ndarray],
+    edge_paths: bool,
+    model: TraceModel,
+    source: np.ndarray,
+    method: str,
+    order: int,
+    rays: int,
+    threads: int,
+    edges: _Edges,
+    diffraction: str,
+) -> list[np.ndarray]:
+    """The plane sequences the edge diffraction and the edge fade take
+    (:meth:`_Edges.diffraction`): ``candidates``, those the early stage tests
+    (:func:`_candidates` with the other arguments), but with ``edge_paths`` in air that
+    bends the sound those it tests in still air. The paths over edges and the specular
+    paths they count by are then those of still air, which the weather layer bends."""
+    if not edge_paths or diffraction == "none" or not _bends(model):
+        return candidates
+    return _candidates(model, source, method, order, rays, threads, edges, diffraction, True)
 
 
 class _Edges:
@@ -293,9 +317,10 @@ class _Edges:
         (:mod:`~acoustic_spaces.engine.edge_fade`); with ``rows`` "solver" and early
         paths up to ``max_order``, the solver for whole rows where it stands for the
         paths over barriers and buildings (:mod:`~acoustic_spaces.engine.row_paths`).
-        None when off or when there is nothing to bend over. The edge diffraction and
-        the edge fade take ``edge_paths`` (the settings' EarlyStage._edge_paths) and the
-        highest order of the candidates."""
+        None when off or when there is nothing to bend over. The edge diffraction takes
+        ``edge_paths`` (the settings' EarlyStage._edge_paths), and ``max_order`` as the
+        most reflections of the specular paths the early stage follows
+        (EdgeDiffraction.top); the edge fade takes them from it."""
         if mode == "none":
             return None
         if self._edges is None:
@@ -307,11 +332,6 @@ class _Edges:
             "orientation": orientation,
             "coherent": coherent,
         }
-        # The highest order of the plane sequences the early stage tests, 0 for the direct
-        # sound alone; None without them.
-        top = None
-        if candidates is not None:
-            top = max([seqs.shape[1] for seqs in candidates if len(seqs)], default=0)
         at_edges = None
         if len(self._edges):
             at_edges = EdgeDiffraction(
@@ -321,7 +341,7 @@ class _Edges:
                 edges=self._edges,
                 both_sides=both_sides,
                 threads=threads,
-                top=top,
+                top=max_order,
                 edge_paths=edge_paths,
                 **settings,
             )
@@ -330,7 +350,7 @@ class _Edges:
             return None
         fade = None
         if at_edges is not None and candidates is not None:
-            fade = EdgeFade(at_edges, candidates, top=top, edge_paths=edge_paths)
+            fade = EdgeFade(at_edges, candidates, edge_paths=edge_paths)
         whole = None
         if at_edges is not None:
             whole = RowPaths.of(self.model, source, rows, max_order, edges=self._edges, **settings)
@@ -451,7 +471,18 @@ def early_paths(
             coherent,
             both_sides=cfg.diffraction_reflections == "both_sides",
             threads=threads,
-            candidates=candidates,
+            candidates=_edge_candidates(
+                candidates,
+                cfg._edge_paths,
+                model,
+                position,
+                method or cfg.method,
+                order,
+                cfg.rays,
+                threads,
+                edges,
+                diffraction or cfg.diffraction,
+            ),
             rows=cfg.rows,
             max_order=order,
             edge_paths=cfg._edge_paths,
@@ -794,7 +825,18 @@ def simulate(
             coherent,
             both_sides=early_cfg.diffraction_reflections == "both_sides",
             threads=threads,
-            candidates=candidates,
+            candidates=_edge_candidates(
+                candidates,
+                early_cfg._edge_paths,
+                model,
+                position,
+                early_cfg.method,
+                early_cfg.max_order,
+                early_cfg.rays,
+                threads,
+                edges,
+                early_cfg.diffraction,
+            ),
             rows=early_cfg.rows,
             max_order=early_cfg.max_order,
             edge_paths=early_cfg._edge_paths,

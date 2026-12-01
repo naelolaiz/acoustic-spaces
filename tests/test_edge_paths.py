@@ -11,10 +11,11 @@ checked against; and the pieces of the paths over edges in the bands that add in
 energy: the fade's for a path are the edge diffraction's, and the edge diffraction keeps
 the waves they go to with each path it evaluates (EdgeDiffraction.chains). The switch for
 the paths over edges that count by their own boundaries (EarlyStage._edge_paths): it
-reaches both modules from the settings, with the highest order of the candidates; with
-it the paths over two edges fade out past the ends of their edges and count alike in
-both modules, the waves of the paths over edges count where their paths without the
-edge are ones the early stage would follow, on both sides of their boundaries, and the
+reaches both modules from the settings, with the early stage's max_order; with it the
+paths over two edges fade out past the ends of their edges and count alike in both
+modules, the waves of the paths over edges count where their paths without the edge
+are ones the early stage would follow (by its orders, outdoors with the ground's
+bounces free, and in wind as in still air), on both sides of their boundaries, and the
 level past the end of a screen in a row steps little. With it the fade gives the paths
 over edges the edge diffraction leaves to it as paths of their own: in the w scene each
 path is there once and is BTM's, whichever module evaluates it, and the level steps
@@ -33,6 +34,7 @@ import numpy as np
 import pytest
 
 from acoustic_spaces import Room, Scene
+from acoustic_spaces.engine import early as early_stage
 from acoustic_spaces.engine import edge_fade, edge_paths
 from acoustic_spaces.engine.clusters import Clusters
 from acoustic_spaces.engine.coherent import reflection_phases, total_energy
@@ -1500,15 +1502,15 @@ def test_the_edge_paths_switch_and_the_highest_order_reach_both_modules(
     (EarlyStage._edge_paths, not part of the scene while they are built) is off by
     default, on where a run's settings set it, and on in the settings made while the
     environment variable ACOUSTIC_SPACES_EDGE_PATHS is "1". simulate() and early_paths()
-    give it to the edge diffraction and to the edge fade, with the highest order of the
-    early stage's candidates (3, its image sources up to max_order), which the fade
-    checks against its own. The fade refuses a switch other than its edge diffraction's,
-    and an order other than its own."""
+    give it to the edge diffraction and to the edge fade, with the early stage's
+    max_order (3) to the edge diffraction as the most reflections of the specular paths
+    it follows (EdgeDiffraction.top). The fade refuses a switch other than its edge
+    diffraction's."""
     seen, fades = [], []
     terms = EdgeFade.terms
 
     def keep(self, listener, paths, max_delay_s, bent=None):
-        seen.append((self.d.edge_paths, self.edge_paths, self.d.top, self.top))
+        seen.append((self.d.edge_paths, self.edge_paths, self.d.top))
         fades.append((self, paths))
         return terms(self, listener, paths, max_delay_s, bent)
 
@@ -1526,14 +1528,10 @@ def test_the_edge_paths_switch_and_the_highest_order_reach_both_modules(
     early_paths(room, threads=1)
     top = early.max_order
     assert top == 3
-    assert seen == [(False, False, top, top)] + [(True, True, top, top)] * 2
-    fade, paths = fades[-1]
+    assert seen == [(False, False, top)] + [(True, True, top)] * 2
+    fade, _ = fades[-1]
     with pytest.raises(ValueError, match="edge_paths"):
         EdgeFade(fade.d, [], edge_paths=False)
-    candidates = [seqs for k, seqs in sorted(fade.candidates.items()) if k]
-    assert EdgeFade(fade.d, candidates, top=top)._highest(paths) == top
-    with pytest.raises(AssertionError, match="highest order"):
-        EdgeFade(fade.d, candidates, top=top + 1)._highest(paths)
 
 
 def _counted_alike(got: dict) -> set:
@@ -1546,7 +1544,8 @@ def _counted_alike(got: dict) -> set:
     d, terms = got["fade"].d, got["doubles"]["chains"]["terms"]
     for out in got["ed"]:
         lit, has = (out["lit1"], out["lit2"]), (out["has1"], out["has2"])
-        classed = (d._within_top(np.zeros(len(out["e1"]))),) * 2
+        none = np.full((len(out["e1"]), 0), -1, dtype=np.int64)
+        classed = (d._within_top(out["e1"], none), d._within_top(out["e2"], none))
         counted = d._count(lit, has, exact=out["exact"], classed=classed)
         for w in range(len(out["e1"])):
             pair = (int(out["e1"][w]), int(out["e2"][w]))
@@ -1756,7 +1755,7 @@ def test_with_edge_paths_a_path_over_two_edges_counts_each_pair_of_waves_where_i
 
 
 @pytest.mark.parametrize("max_order", [1, 2])
-def test_with_edge_paths_a_wave_whose_path_has_more_reflections_than_the_candidates_counts_nowhere(
+def test_with_edge_paths_a_wave_whose_path_has_more_reflections_than_max_order_counts_nowhere(
     tmp_path: Path, max_order: int
 ) -> None:
     """In the w scene (first_order) with the screen's top at 0.62 m, the path over the
@@ -1764,10 +1763,10 @@ def test_with_edge_paths_a_wave_whose_path_has_more_reflections_than_the_candida
     the dark side of their boundaries; their specular paths, off the roof and the
     screen, cannot be (the listener lies behind the screen's plane from the source's
     image), with two reflections. With the switch on (EarlyStage._edge_paths) those
-    waves count only where the early stage's candidates go up to two reflections
-    (max_order 2): with max_order 1 the path is not one the early stage would follow,
-    on either side of its boundary, and its waves count on neither. With the switch off
-    they count on the dark side whatever the order."""
+    waves count only where the early stage follows paths of two reflections
+    (max_order 2, EdgeDiffraction.top): with max_order 1 the path is not one the early
+    stage would follow, on either side of its boundary, and its waves count on neither.
+    With the switch off they count on the dark side whatever the order."""
     quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, 0.62)
     for on in (False, True):
         source = {"position": list(SOURCE)}
@@ -1911,7 +1910,7 @@ def test_with_edge_paths_a_wave_off_a_face_its_source_is_behind_counts_by_its_or
     it is not found. The face's plane is the near face's (the wall is thin), and the
     path off that plane is the one found for the wave off the near face. With the switch
     on (EarlyStage._edge_paths) the wave counts by its order, one reflection, which the
-    early stage's candidates have (EdgeDiffraction._classed), as it counts with the
+    early stage follows (max_order 3, EdgeDiffraction._classed), as it counts with the
     switch off, on the dark side of its boundary where its path is not found."""
     quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, 0.63)
     calls = []
@@ -1942,6 +1941,136 @@ def test_with_edge_paths_a_wave_off_a_face_its_source_is_behind_counts_by_its_or
     assert found[r, 1] >= 0 and found[r, 2] == -1
     assert out[r].all()
     assert counted[True].all() and counted[False].all()
+
+
+def _outdoor_scene(source, listeners, geometry: dict, atmosphere=None, **early) -> Scene:
+    """An outdoor scene over hard ground with the ``geometry`` given (barriers,
+    buildings, a model file), the source ``source`` and the ``listeners``, in
+    ``atmosphere``: the early stage's image sources up to max_order 1 with the edge
+    diffraction in first_order, and the ``early`` settings given."""
+    ground = {"extent": [[-60.0, -60.0], [90.0, 60.0]], "sky": 20.0}
+    data = {
+        "geometry": {"ground": ground, **geometry},
+        "materials": {"hard": {"absorption": [0.02] * 8, "scattering": 0.0}},
+        "default_material": "hard",
+        "sources": [{"name": "s", "position": list(source)}],
+        "listeners": [{"name": f"l{k}", "position": list(p)} for k, p in enumerate(listeners)],
+        "simulation": {
+            "seed": 1,
+            "ir_length_s": 0.3,
+            "early": {
+                "method": "image_sources",
+                "max_order": 1,
+                "diffraction": "first_order",
+                "rows": "edges",
+                **early,
+            },
+            "late": {"rays": 200},
+        },
+    }
+    if atmosphere is not None:
+        data["atmosphere"] = atmosphere
+    return Scene.model_validate(data)
+
+
+def test_with_edge_paths_outdoors_a_wave_off_a_roof_after_another_counts_by_the_order(
+    tmp_path: Path,
+) -> None:
+    """Outdoors over hard ground, max_order 1 (first_order, the switch on,
+    EarlyStage._edge_paths): a building 6 m high (x 0..10) with the source 1 m over its
+    flat roof, and a thin level canopy 8 m up (x 15..25) with the listener under it. The
+    path off the roof and over the canopy's near edge has its wave off the canopy's top
+    coming to the top from behind; its specular path, off the roof and the canopy, two
+    reflections off planes that are neither the ground nor upright walls, is not one
+    the early stage follows with max_order 1 (EdgeDiffraction._followed counts orders as
+    early.held does: the ground's bounces free, top = max_order), and the wave counts
+    nowhere. Before, it counted on both sides, as the early stage's candidates go up to
+    two planes (the ground's copies of the reflections off the building's walls). The
+    fade's paths over one edge count alike."""
+    obj = tmp_path / "canopy.obj"
+    obj.write_text("v 15 -10 8\nv 25 -10 8\nv 25 10 8\nv 15 10 8\nf 1 2 3 4\n")
+    building = {"name": "a", "footprint": [[0, -10], [10, -10], [10, 10], [0, 10]], "height": 6}
+    geometry = {"buildings": [building], "file": str(obj), "up_axis": "z"}
+    scene = _outdoor_scene((5.0, 0.0, 7.0), [(20.0, 0.0, 4.0)], geometry)
+    room = Room.from_scene(scene)
+    room.scene.simulation.early._edge_paths = True
+    got = _captured(room)
+    fade = got["fade"]
+    d, model = fade.d, fade.model
+    assert d.top == 1
+    assert max(fade.candidates) == 2
+    edge = _edge(d.edges, 15.0, 8.0)
+    roof, canopy = _plane(model, 2, 6.0), _plane(model, 2, 8.0)
+    ground, wall, other = _plane(model, 2, 0.0), _plane(model, 0, 10.0), _plane(model, 0, 0.0)
+    assert model.geometric_plane[d.edges.plane[edge]].tolist() == [canopy, canopy]
+    sequences = np.array(
+        [[roof, canopy], [ground, wall], [roof, -1], [wall, other], [ground, -1], [canopy, ground]]
+    )
+    followed = d._followed(sequences)
+    assert followed.tolist() == [False, True, True, False, True, False]
+    counted = d.chains["single"]["counted"][_ledger(d, "single")[((edge,), ((roof,), ()))]]
+    assert counted.tolist() == [True, False, False]
+    assert _singles_count_alike(got) >= 3
+
+
+def test_with_edge_paths_in_a_breath_of_wind_the_paths_over_edges_are_still_air_s(
+    monkeypatch,
+) -> None:
+    """Outdoors over hard ground with a barrier 4 m high 15 m from the source (the scene
+    of test_a_breath_of_wind_behind_a_barrier_is_still_air), the switch on
+    (EarlyStage._edge_paths): in a wind of 0.01 m/s the edge diffraction and the edge
+    fade take the plane sequences the early stage tests in still air (the ground's
+    bounces counting for no order, simulate._edge_candidates), whose specular paths
+    their paths over edges count by, while the early stage itself tests the straight
+    ones of the wind (without the ground's copies of the reflections off the barrier,
+    with max_order 1). The paths over edges are then those of still air, which the
+    weather layer bends: the level behind the barrier, in the middle and near its end,
+    is within 0.02 dB of still air's at 63 Hz (it was 2.3 dB below, with the wave off
+    the barrier's face of the path over its top with the ground before and after it
+    counting nowhere in wind), and within the bounds of that test elsewhere."""
+    listeners = ((40.0, 0.0, 1.5), (40.0, 18.0, 1.5))
+    barrier = {"name": "screen", "path": [[15, -20], [15, 20]], "height": 4}
+    breath = {"wind": {"speed_m_s": 0.01, "direction_deg": 0}}
+    seen: dict = defaultdict(list)
+    init, find = EdgeFade.__init__, early_stage.find_paths
+
+    def keep_init(self, diffraction, candidates, *args, **kwargs):
+        seen["fade"].append([np.array(seqs) for seqs in candidates])
+        seen["top"].append(diffraction.top)
+        return init(self, diffraction, candidates, *args, **kwargs)
+
+    def keep_find(model, source, listener, candidates, **kwargs):
+        seen["early"].append([np.array(seqs) for seqs in candidates])
+        return find(model, source, listener, candidates, **kwargs)
+
+    monkeypatch.setattr(EdgeFade, "__init__", keep_init)
+    monkeypatch.setattr(early_stage, "find_paths", keep_find)
+    levels = []
+    for atmosphere in (None, breath):
+        scene = _outdoor_scene(
+            (0.0, 0.0, 1.0),
+            listeners,
+            {"barriers": [barrier]},
+            atmosphere,
+            diffraction_reflections="both_sides",
+        )
+        room = Room.from_scene(scene)
+        room.scene.simulation.early._edge_paths = True
+        result = simulate(room, threads=1)
+        levels.append([10 * np.log10(total_energy(result["s", f"l{k}"].early)) for k in range(2)])
+    assert seen["top"] == [1, 1]
+    still, windy = seen["fade"]
+    for a, b in zip(still, windy, strict=True):
+        np.testing.assert_array_equal(a, b)
+    # The ground's copies of the reflection off the barrier: tested in still air only.
+    assert len(still[1]) == 2
+    for a, b in zip(seen["early"][0], still, strict=True):
+        np.testing.assert_array_equal(a, b)
+    assert len(seen["early"][-1]) == 1
+    np.testing.assert_array_equal(seen["early"][-1][0], still[0])
+    step = np.subtract(levels[1], levels[0])
+    assert np.all(np.abs(step[:, 0]) <= 0.02), step
+    assert np.all(np.abs(step) <= np.where(np.arange(8) < 6, 0.2, 0.02)), step
 
 
 def test_with_edge_paths_a_wave_counts_by_its_path_s_class_or_by_its_side() -> None:

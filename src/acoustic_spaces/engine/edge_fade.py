@@ -205,29 +205,26 @@ class EdgeFade:
     """The terms at the edges of ``diffraction``'s model of one source's specular paths
     (see the module notes), for any number of listeners. ``candidates`` are the plane
     sequences the early stage tests at each listener (as
-    :func:`~acoustic_spaces.engine.early.find_paths` takes them); those not found there
-    may still be found past an edge. ``top``, where given, is the highest order of
-    ``candidates`` as the simulation gives it to both modules: :meth:`terms` raises
-    AssertionError where its own (that of the candidates and of the paths found)
-    differs. ``edge_paths`` is
+    :func:`~acoustic_spaces.engine.early.find_paths` takes them; with edge_paths the
+    simulation gives those it tests in still air, whatever the atmosphere); those not
+    found there may still be found past an edge. ``edge_paths`` is
     ``diffraction``'s (:class:`~acoustic_spaces.engine.diffraction.EdgeDiffraction`),
     whose cores the paths over edges here take; None takes it from there, and another
     value raises ValueError. With it, this is ``diffraction``'s edge fade
     (EdgeDiffraction.edge_fade), which tells it which specular paths the early stage
-    would follow (:meth:`in_class`)."""
+    would follow (:meth:`in_class`), by the orders ``diffraction`` takes
+    (EdgeDiffraction.top)."""
 
     def __init__(
         self,
         diffraction: EdgeDiffraction,
         candidates: list[np.ndarray],
-        top: int | None = None,
         edge_paths: bool | None = None,
     ) -> None:
         if edge_paths is not None and bool(edge_paths) != diffraction.edge_paths:
             raise ValueError("the edge fade takes edge_paths as its edge diffraction does")
         self.d = diffraction
         self.edge_paths = diffraction.edge_paths
-        self.top = None if top is None else int(top)
         self.model = diffraction.model
         self.edges = diffraction.edges
         self.candidates = {0: np.zeros((1, 0), dtype=np.int64)}  # the direct sound
@@ -1007,12 +1004,9 @@ class EdgeFade:
         return EarlyReflections.concatenate([paths, added], paths.energy.shape[1])
 
     def _highest(self, paths: EarlyReflections) -> int:
-        """The highest order of the candidates and of ``paths`` (the specular paths found);
-        AssertionError where it is not the ``top`` this was given."""
-        top = max([int(paths.order.max()) if len(paths) else 0, *self.candidates])
-        if self.top is not None and top != self.top:
-            raise AssertionError(f"the highest order is {top}, the simulation's {self.top}")
-        return top
+        """The highest order of the candidates and of ``paths`` (the specular paths
+        found)."""
+        return max([int(paths.order.max()) if len(paths) else 0, *self.candidates])
 
     def _floor(self, listener) -> float:
         """The least energy of the paths over edges :meth:`join` keeps at ``listener``:
@@ -1131,11 +1125,12 @@ class EdgeFade:
         """(...) whether the specular paths off ``sequences`` (..., w: the planes each
         reflects off in turn from the source, -1 after them) are in the model class at
         ``listener``: those found (``found`` (...), their rows in ``paths``, or -1), and
-        of the others, up to the highest order of the candidates (:meth:`_highest`),
-        those the early stage tests and would follow whatever stops them (among those
-        :meth:`_missed` gives without ``explained``: they can be, cross no surface that
-        lets sound through and arrive by ``max_delay_s``) and those that cannot be (they
-        do not meet each of their planes from the front on the way to their images, as
+        of the others, of an order the early stage follows
+        (:meth:`EdgeDiffraction._followed`), those the early stage tests and would follow
+        whatever stops them (among those :meth:`_missed` gives without ``explained``:
+        they can be, cross no surface that lets sound through and arrive by
+        ``max_delay_s``) and those that cannot be (they do not meet each of their planes
+        from the front on the way to their images, as
         :func:`~acoustic_spaces.engine.early._image_points` places them: the source side
         or the listener side lies behind a plane), which have no boundary."""
         model, source = self.model, self.d.source
@@ -1143,9 +1138,9 @@ class EdgeFade:
         flat = np.asarray(sequences, dtype=np.int64).reshape(found.size, -1)
         out = found.reshape(-1) >= 0
         order = np.sum(flat >= 0, axis=1)
-        top = self._highest(paths)
-        for k in np.unique(order[~out & (order <= top)]):
-            rows = np.flatnonzero(~out & (order == k))
+        followed = ~out & self.d._followed(flat)
+        for k in np.unique(order[followed]):
+            rows = np.flatnonzero(followed & (order == k))
             seqs = edge_paths._packed(flat[rows])[:, :k]
             chain = [np.broadcast_to(source, (len(rows), 3)).copy()]
             for j in range(k):
@@ -2028,9 +2023,9 @@ class EdgeFade:
         the other edge alone that it continues is there among ``singles``, and with
         edge_paths, for one of the edge diffraction's kinds, in the edge diffraction's
         record (:meth:`_continued_singles`); with edge_paths a term counts where those
-        paths have no more planes than the highest order
-        (:meth:`EdgeDiffraction._within_top`).
-        None where no path is left at the ends of the edges.
+        paths have their planes of an order the early stage follows
+        (:meth:`EdgeDiffraction._within_top`). None where no path is left at the ends of
+        the edges.
 
         Returns per way (W) what _pair_waves gives (``rows``: the path of ``chains`` of
         each), with ``common`` taking the reflections' phases and ground factors, and the
@@ -2086,7 +2081,10 @@ class EdgeFade:
         if d.edge_paths:
             # The paths over one edge alone that the geometric waves continue: off all
             # the planes of the path, and off the wave's face.
-            classed = (d._within_top(np.sum(planes[rows] >= 0, axis=(1, 2))),) * 2
+            classed = (
+                d._within_top(pair["e1"], planes[rows]),
+                d._within_top(pair["e2"], planes[rows]),
+            )
         out["counted"] = d._count(
             (pair["lit1"], pair["lit2"]),
             (pair["has1"], pair["has2"]),

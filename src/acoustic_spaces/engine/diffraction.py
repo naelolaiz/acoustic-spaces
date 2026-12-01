@@ -101,9 +101,10 @@ from acoustic_spaces.engine.early import (
     _face_at,
     _mirrors,
     _over,
+    held,
 )
 from acoustic_spaces.engine.edge_paths import _backwards, _packed, chain_keys
-from acoustic_spaces.engine.model import MAX_CROSSINGS, TraceModel, source_weights
+from acoustic_spaces.engine.model import MAX_CROSSINGS, TraceModel, plane_kinds, source_weights
 from acoustic_spaces.geometry.cells import _components
 from acoustic_spaces.geometry.outdoor import ON_GROUND_M, on_ground
 from acoustic_spaces.materials.bands import BANDS_PER_OCTAVE, Resolution, band_centres
@@ -1385,16 +1386,18 @@ class EdgeDiffraction:
     terms. Only the pairs of an edge and a plane that a reflection between them can take
     are tested (:func:`_reflecting_pairs`, on ``threads`` threads, 0 for every core).
 
-    ``top`` is the highest order of the plane sequences the early stage tests (None where
-    they are not given), as the edge fade takes it. With ``edge_paths`` the paths over
-    edges count by their own boundaries, each in its own geometry (a switch while they
-    are built): so far, the paths over two edges in turn fade out past the ends of their
-    edges where those fade, as the paths over one edge do (:meth:`_pair_geometry`,
-    :meth:`_pair_waves`), and their geometric waves continue the paths over one edge
-    past the ends of theirs too (:meth:`_alone`); and a wave's term counts on both sides
-    of its boundary where the path without the edge is one the early stage would follow,
-    on neither where it is not (:meth:`_count`), which the edge fade made for this edge
-    diffraction tells for the specular paths (:attr:`edge_fade`).
+    ``top`` is the early stage's ``max_order`` (None where it is not given): the most
+    reflections of the specular paths it follows, outdoors with any off the ground
+    besides, however the air bends the sound (:meth:`_followed`). With ``edge_paths`` the
+    paths over edges count by their own boundaries, each in its own geometry (a switch
+    while they are built): so far, the paths over two edges in turn fade out past the
+    ends of their edges where those fade, as the paths over one edge do
+    (:meth:`_pair_geometry`, :meth:`_pair_waves`), and their geometric waves continue
+    the paths over one edge past the ends of theirs too (:meth:`_alone`); and a wave's
+    term counts on both sides of its boundary where the path without the edge is one
+    the early stage would follow, on neither where it is not (:meth:`_count`), which the
+    edge fade made for this edge diffraction tells for the specular paths
+    (:attr:`edge_fade`).
     """
 
     def __init__(
@@ -1430,6 +1433,9 @@ class EdgeDiffraction:
         self.threads = int(threads)
         self.top = None if top is None else int(top)
         self.edge_paths = bool(edge_paths)
+        #: With edge_paths, how the reflections off each plane count towards top
+        #: (:func:`~acoustic_spaces.engine.model.plane_kinds`; None indoors).
+        self.kinds = plane_kinds(model) if self.edge_paths else None
         #: With edge_paths, the edge fade made for this edge diffraction
         #: (:class:`~acoustic_spaces.engine.edge_fade.EdgeFade` sets it), which tells
         #: which specular paths the early stage would follow (EdgeFade.in_class): the
@@ -2749,11 +2755,12 @@ class EdgeDiffraction:
         and those after it, padded with -1) is in the model class at ``listener``: found
         (``found`` (C, 3), its row in ``paths``, :meth:`_specular`), or one the early
         stage would follow by ``max_delay_s`` that is not found, or one that cannot be
-        and has no more planes than the highest order, as the edge fade made for this
-        edge diffraction tells (:attr:`edge_fade`, EdgeFade.in_class). A reflection off
-        a face that its wave, from ``phi_s`` (C,) round the edge, comes to from behind
-        cannot be: the face's plane is there the other face's (on a free edge both
-        faces lie in one plane), whose path the early stage may have."""
+        and is of an order the early stage follows (:meth:`_followed`), as the edge fade
+        made for this edge diffraction tells (:attr:`edge_fade`, EdgeFade.in_class). A
+        reflection off a face that its wave, from ``phi_s`` (C,) round the edge, comes to
+        from behind cannot be either, and is in the class by its order alone
+        (:meth:`_within_top`): the face's plane is there the other face's (on a free edge
+        both faces lie in one plane), whose path the early stage may have."""
         if self.edge_fade is None:
             raise ValueError(
                 "with edge_paths the paths over one edge count by the edge fade's candidate "
@@ -2762,19 +2769,42 @@ class EdgeDiffraction:
         sequences = _wave_sequences(self.edges, edge, planes)
         out = self.edge_fade.in_class(listener, paths, max_delay_s, sequences, found)
         front = _in_front_of_faces(self.edges.wedge[edge], phi_s)
-        return np.where(front, out, self._within_top(np.sum(planes >= 0, axis=(1, 2))))
+        return np.where(front, out, self._within_top(edge, planes))
 
-    def _within_top(self, planes) -> np.ndarray:
-        """(C, 3) whether the paths of the three waves of paths with ``planes`` (C,)
-        planes each, the wave's face more for the reflections off face 0 and face n,
-        have no more planes than the highest order of the early stage's candidates
-        (:attr:`top`; all where that is not given): the model class of a wave's path
-        that cannot be (:meth:`_classed`), and of the path over one edge alone that a
-        geometric wave of a path over two edges continues (:meth:`_alone`)."""
-        planes = np.asarray(planes, dtype=np.int64)[:, None] + np.array([0, 1, 1])
+    def _within_top(self, edge, planes) -> np.ndarray:
+        """(C, 3) whether the paths of the three waves at ``edge`` (C,) of paths off
+        ``planes`` (C, ...: padded with -1), the wave's face more for the reflections off
+        face 0 and face n, are of an order the early stage follows (:meth:`_followed`):
+        the model class of a wave's path that cannot be (:meth:`_classed`), and of the
+        path over one edge alone that a geometric wave of a path over two edges continues
+        (:meth:`_alone`)."""
+        edge = np.asarray(edge, dtype=np.int64)
+        planes = np.asarray(planes, dtype=np.int64)
+        planes = planes.reshape(len(edge), int(np.prod(planes.shape[1:])))
+        faces = np.column_stack([np.full(len(edge), -1), self.edges.plane[edge]])
+        sequences = np.concatenate(
+            [np.repeat(planes[:, None], 3, axis=1), faces[:, :, None]], axis=2
+        )
+        return self._followed(sequences)
+
+    def _followed(self, sequences) -> np.ndarray:
+        """(...) whether the early stage follows the specular paths off ``sequences``
+        (..., w: their planes, -1 for none) by their orders, as it counts them in still
+        air whatever the atmosphere: those with up to :attr:`top` reflections, and
+        outdoors those off nothing but the ground and vertical walls with up to top off
+        the walls and any off the ground (:func:`~acoustic_spaces.engine.early.held` with
+        :attr:`kinds`); all where top is not given."""
+        sequences = np.asarray(sequences, dtype=np.int64)
+        flat = sequences.reshape(-1, sequences.shape[-1])
         if self.top is None:
-            return np.ones(planes.shape, dtype=bool)
-        return planes <= self.top
+            return np.ones(len(flat), dtype=bool).reshape(sequences.shape[:-1])
+        order = np.sum(flat >= 0, axis=1)
+        out = order <= self.top
+        if self.kinds is not None:
+            for k in np.unique(order[~out]):
+                rows = np.flatnonzero(order == k)
+                out[rows] = held(self.kinds, _packed(flat[rows])[:, :k], self.top)
+        return out.reshape(sequences.shape[:-1])
 
     def _count(
         self,
@@ -2810,15 +2840,15 @@ class EdgeDiffraction:
 
         With edge_paths, ``classed`` holds one array (C, 3) for each edge, whether the
         path of each wave there (as ``found`` names them) is in the model class: one the
-        early stage would follow, found or not (:meth:`_classed`), or over one edge
-        with no more planes than the highest order (:meth:`_within_top`). A wave counts
-        where it is, on both sides of its boundary, and on neither where it is not: the
-        path over the edges and the path without the edge are there on the same sides,
-        and the term's jump on its boundary is the path's. Only the side exactly on the
-        boundary follows whether the path is there (``lit``). Over one edge the reflections
-        ``cannot`` and the rows ``as_found`` (C,: on ways with edges in a row, and at a
-        corner, where the side comes from the path found through it) count by the rules
-        above."""
+        early stage would follow, found or not (:meth:`_classed`), or over one edge with
+        its planes of an order the early stage follows (:meth:`_within_top`). A wave
+        counts where it is, on both sides of its boundary, and on neither where it is
+        not: the path over the edges and the path without the edge are there on the same
+        sides, and the term's jump on its boundary is the path's. Only the side exactly
+        on the boundary follows whether the path is there (``lit``). Over one edge the
+        reflections ``cannot`` and the rows ``as_found`` (C,: on ways with edges in a
+        row, and at a corner, where the side comes from the path found through it) count
+        by the rules above."""
         if self.edge_paths and classed is None:
             raise ValueError("with edge_paths the terms count by their paths' class (classed)")
         each = [wave == (row >= 0) for wave, row in zip(lit, found, strict=True)]
@@ -3268,7 +3298,8 @@ class EdgeDiffraction:
         if self.edge_paths:
             # The paths over one edge alone that the geometric waves continue: without
             # planes, or off the wave's face.
-            classed = (self._within_top(np.zeros(len(e1))),) * 2
+            none = np.full((len(e1), 0), -1, dtype=np.int64)
+            classed = (self._within_top(e1, none), self._within_top(e2, none))
         carried = self._count((lit1, lit2), (has1, has2), exact=exact, classed=classed)
         # In the coherent bands all the waves the path carries add in pressure, and add
         # to the paths over one edge in the impulse response.
