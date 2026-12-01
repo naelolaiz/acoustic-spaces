@@ -2406,8 +2406,6 @@ class EdgeFade:
         fail, fail2 = go["fail"][ids], go["fail2"][ids]
         missed, two = fail >= 0, fail2 >= 0
         events = 2 * k + 1
-        total = np.zeros((len(ids), events, *wavenumber.shape), dtype=complex)
-        np.add.at(total, (path, t["at"]), t["pressure"] + t["others"])
         # The edge diffraction adds a term where it bends the event: on the lit side where
         # the path is found, on the dark side where it is not (and near an end that fades,
         # either way); and the terms of

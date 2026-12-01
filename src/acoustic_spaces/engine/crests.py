@@ -671,7 +671,7 @@ class CrestDiffraction:
         that reaches it, not like a wave from its edge, and the distance grows towards
         the neighbour's own: by 1 - |F(X)| of the neighbour's boundary, shared between
         the two by how much nearer each is to its boundary (see
-        :meth:`acoustic_spaces.engine.diffraction.EdgeDiffraction._double`)."""
+        :meth:`acoustic_spaces.engine.diffraction.EdgeDiffraction._pair_waves`)."""
         count = len(nearness)
         before = [np.full_like(nearness[0], legs[0])]
         for j in range(1, count):
