@@ -399,6 +399,11 @@
   apart, now 2.2 dB (0.12 dB on average, was 0.26). In first order an edge in line with
   a face along the way took a row one way and none the other: over a grid round prisms
   up to 0.34 dB apart, now 0.17 dB.
+- Changed: paths over two edges (`second_order`) are found faster, with the same results to
+  the last bit: Newton's method no longer solves for a path drawn to the point where the
+  two edges' lines meet, which it never found, and tries the halvings of a step all at
+  once. The early stage of the railway and the street examples takes about a fifth less
+  time with `second_order`.
 
 **Tests and CI**
 
