@@ -2223,25 +2223,21 @@ class EdgeDiffraction:
             self._own_paths(listener, c, found, angle[:, 0] < -_ON_BOUNDARY)
             return found >= 0
 
-        def radiated(first, r1, distance):
-            # The source's directivity towards the path's first point (a coherent array
-            # near the edge: its sound where it meets the edge), and the air on the whole
-            # way.
-            departure = first - self.source
-            departure /= np.maximum(np.linalg.norm(departure, axis=1), 1e-300)[:, None]
-            weight = source_weights(
-                self.directivity, self.orientation, departure, len(self.air), distances=r1
-            )  # (C, B)
-            return np.sqrt(weight * np.exp(-np.outer(distance, self.air)) / (4.0 * np.pi))
-
+        # The rest of each path: its reflections in turn from the source (the one before
+        # or after the edge, then, of kind 3, the one after it), and how many of them
+        # come before the edge.
+        way = {key: c[key] for key in ("t_line", "r1", "r2", "rho_s", "phi_s", "phi_r")}
+        way["faces"] = np.column_stack([c["face"], c["face2"]])
+        way["points"] = np.stack([c["bounce"], c["bounce2"]], axis=1)
+        way["before"] = ((kind == 1) | (kind == 3)).astype(np.int64)
         term = self._term_core(
             edge,
             c["t_k"],
             c["source_side"],
             c["listener_side"],
             listener,
-            c,
-            radiated,
+            way,
+            self._radiated,
             tie_break,
             in_line,
             carrier,
@@ -2328,6 +2324,19 @@ class EdgeDiffraction:
             "in_line": on_ways,
         }
 
+    def _radiated(self, first, r1, distance):
+        """(C, B) the source's pressure towards each path's first point ``first`` (C, 3:
+        its first reflection, or its point on its first edge), at 1 m and with the air's
+        attenuation on the whole way ``distance`` (C,): the square root of the
+        directivity's energy that way (a coherent array near the edge: its sound where
+        it meets the edge, ``r1`` (C,) from the source side) times the air's, over 4 pi."""
+        departure = first - self.source
+        departure /= np.maximum(np.linalg.norm(departure, axis=1), 1e-300)[:, None]
+        weight = source_weights(
+            self.directivity, self.orientation, departure, len(self.air), distances=r1
+        )  # (C, B)
+        return np.sqrt(weight * np.exp(-np.outer(distance, self.air)) / (4.0 * np.pi))
+
     def _term_core(
         self,
         edge,
@@ -2342,24 +2351,24 @@ class EdgeDiffraction:
         carrier,
     ) -> dict:
         """The terms of the paths over one edge from ``source_side`` to ``listener_side``
-        (C, 3: the source, or its image in the plane a path reflects off before the edge;
-        the listener, or its image in the plane after it) that touch ``edge`` (C,)
-        ``t_k`` along it. ``way`` has the rest of each path, by the keys :meth:`_combos`
-        gives: where it touches the edge's line (``t_line``, before the snap to an end
-        that gives ``t_k``); its legs from the two sides, ``r1`` and ``r2``; where the
-        source side lies round the edge, ``rho_s`` and ``phi_s``, and the listener side's
-        angle, ``phi_r``; and its reflections on the way from the source to ``listener``:
-        ``kind`` (0 none, 1 before the edge, 2 after it, 3 both), the face ``face`` it
-        reflects off before or after the edge and the point ``bounce`` there, and, of
-        kind 3, the face after it ``face2`` and the point ``bounce2``.
-        ``radiated(first, r1, distance)`` gives the source's amplitude (C, B) towards
-        each path's first point ``first`` (the reflection before the edge, or the edge's
-        point), ``r1`` from the source side to the edge, with the air on the whole way
-        ``distance``. ``tie_break(angle)`` gives, for the listener side's angles from the
-        three waves' boundaries (C, 3), whether each wave is lit exactly on its boundary.
-        ``in_line`` are the rows on ways with edges in a row that count on the lit side
-        of their incident wave's boundary, and ``carrier`` the row of each such way that
-        carries its wave (:meth:`_in_line`).
+        (C, 3: the source, or its image in the planes a path reflects off before the
+        edge; the listener, or its image in those after it) that touch ``edge`` (C,)
+        ``t_k`` along it. ``way`` has the rest of each path: where it touches the edge's
+        line (``t_line``, before the snap to an end that gives ``t_k``); its legs from
+        the two sides, ``r1`` and ``r2``; where the source side lies round the edge,
+        ``rho_s`` and ``phi_s``, and the listener side's angle, ``phi_r`` (by the keys
+        :meth:`_combos` gives); and its reflections on the way from the source to
+        ``listener``, in turn: the faces ``faces`` (C, m; -1 after a path's last), the
+        points ``points`` (C, m, 3) it reflects at, and how many of them come before the
+        edge, ``before`` (C,). ``radiated(first, r1, distance)`` gives the source's
+        amplitude (C, B) towards each path's first point ``first`` (its first reflection
+        before the edge, or the edge's point), ``r1`` from the source side to the edge,
+        with the air on the whole way ``distance`` (:meth:`_radiated`).
+        ``tie_break(angle)`` gives, for the listener side's angles from the three waves'
+        boundaries (C, 3), whether each wave is lit exactly on its boundary. ``in_line``
+        are the rows on ways with edges in a row that count on the lit side of their
+        incident wave's boundary, and ``carrier`` the row of each such way that carries
+        its wave (:meth:`_in_line`).
 
         Returns the paths' lengths ``distance`` (C,); the listener side's angles from the
         waves' boundaries ``angle`` (C, 3: the incident wave, off face 0, off face n),
@@ -2369,10 +2378,11 @@ class EdgeDiffraction:
         and the reflections whose terms do not count there whether their paths are found
         or not, ``cannot`` (C, 3); the waves' terms ``waves`` (C, 3, B, M); and the
         cosine each reflection on the way meets its face at where its phase is that
-        face's absorption's, ``leg_cosines`` (2, C; NaN elsewhere,
-        EarlyReflections.cosines)."""
+        face's absorption's, ``leg_cosines`` (m, C, in the order of ``faces``; NaN
+        elsewhere, EarlyReflections.cosines)."""
         model, edges = self.model, self.edges
-        kind = way["kind"]
+        faces, bounces, before = way["faces"], way["points"], way["before"]
+        count, m = faces.shape
         r1, r2 = way["r1"], way["r2"]
         n = edges.wedge[edge]
         k = self.wavenumber[None, :, :]  # (1, B, M)
@@ -2439,20 +2449,14 @@ class EdgeDiffraction:
         # its boundary too, on the side it has in the row that carries the wave.
         lit[in_line, 0] |= np.abs(angle[in_line, 0]) <= _ON_BOUNDARY
         kl = k * length_param[:, None, None]
-        before = (kind == 1) | (kind == 3)  # a reflection before the edge
-        first = np.where(before[:, None], way["bounce"], point)
+        first = np.where((before > 0)[:, None], bounces[:, 0], point)
         amplitude = radiated(first, r1, distance)  # (C, B)
         amplitude /= np.sqrt(r1 * r2 * distance)[:, None]
-        # The reflections on the way: before the edge or after it ("face", "bounce"),
-        # and after it as well for the paths that reflect on both sides ("face2").
-        legs = (
-            (way["face"], way["bounce"], before),
-            (way["face2"], way["bounce2"], np.zeros(len(kind), dtype=bool)),
-        )
-        for faces, _, _ in legs:
-            on_plane = faces >= 0
+        # The reflections on the way, in turn from the source.
+        for place in range(m):
+            on_plane = faces[:, place] >= 0
             if on_plane.any():
-                face = faces[on_plane]
+                face = faces[on_plane, place]
                 kept = 1.0 - model.absorption[face]
                 if model.face_impedance is not None or model.ground_part is not None:
                     kept[model.factor_faces(face)] = 1.0  # their reflection factor comes below
@@ -2514,24 +2518,37 @@ class EdgeDiffraction:
             )
         # The cosine each reflection on the way meets its face at, where its phase is
         # that face's absorption's (EarlyReflections.cosines).
-        leg_cosines = np.full((2, len(kind)), np.nan)
+        leg_cosines = np.full((m, count), np.nan)
         # The rows that reflect off a ground on the way and each term's factor (below).
         on_ground = []
-        for place, (faces, bounces, via) in enumerate(legs):
-            on_plane = faces >= 0
-            grounds = on_plane.any() and model.factor_faces(faces[on_plane]).any()
+        sources = np.broadcast_to(self.source, point.shape)
+        hearers = np.broadcast_to(listener, point.shape)
+        reflections = (faces >= 0).sum(axis=1)
+        for place in range(m):
+            on_plane = faces[:, place] >= 0
+            grounds = on_plane.any() and model.factor_faces(faces[on_plane, place]).any()
             if not ((self.coherent or grounds) and on_plane.any()):
                 continue
-            # The phase of the reflection off the plane before or after the edge.
+            # The phase of the reflection off a plane before or after the edge.
             rows = np.flatnonzero(on_plane)
-            face = faces[rows]
-            # The leg between the plane and the source or the listener: the one between
-            # it and the edge vanishes where the path reflects at an end of the edge.
-            bounce = bounces[rows]
-            via_source = via[rows]
-            incoming = np.where(
-                via_source[:, None], bounce - self.source[None], listener[None] - bounce
+            face = faces[rows, place]
+            bounce = bounces[rows, place]
+            via_source = place < before[rows]  # before the edge
+            # The points next to the reflection along the path without its edge (the
+            # source, another reflection or the listener), and along the path itself,
+            # where the edge's point is next to it on one side.
+            prior = sources[rows] if place == 0 else bounces[rows, place - 1]
+            later = np.where(
+                (place + 1 >= reflections[rows])[:, None],
+                hearers[rows],
+                bounces[rows, min(place + 1, m - 1)],
             )
+            previous = np.where((place == before[rows])[:, None], point[rows], prior)
+            following = np.where((place + 1 == before[rows])[:, None], point[rows], later)
+            # The leg between the plane and the point before it (before the edge) or the
+            # one after it (after the edge): the one between it and the edge vanishes
+            # where the path reflects at an end of the edge.
+            incoming = np.where(via_source[:, None], bounce - previous, following - bounce)
             normal = model.plane_normal[model.face_plane[face]]
             cosine = np.abs(np.einsum("ij,ij->i", normal, incoming)) / np.maximum(
                 np.linalg.norm(incoming, axis=1), 1e-300
@@ -2554,20 +2571,9 @@ class EdgeDiffraction:
                 # join, and the edge's farther off.
                 g = rows[ground]
                 leg = np.where(via_source, r1[rows], r2[rows])[ground]
-                edge_point = point[g]
-                source = np.broadcast_to(self.source, edge_point.shape)
-                hearer = np.broadcast_to(listener, edge_point.shape)
-                twice = (kind[g] == 3)[:, None]
-                ahead = via_source[ground][:, None]
-                # The point on the far side of the edge from this leg's reflection.
-                beyond = np.where(
-                    ahead,
-                    np.where(twice, way["bounce2"][g], hearer),
-                    np.where(twice, way["bounce"][g], source),
-                )
                 at = bounce[ground]
-                own = (np.where(ahead, source, edge_point), at, np.where(ahead, edge_point, hearer))
-                whole = (np.where(ahead, source, beyond), at, np.where(ahead, beyond, hearer))
+                own = (previous[ground], at, following[ground])
+                whole = (prior[ground], at, later[ground])
                 args = (model, face[ground], cosine[ground])
                 from_edge = ground_factors(*args, leg, ends=own)
                 faces_whole = ground_factors(*args, distance[g], ends=own)

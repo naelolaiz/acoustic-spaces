@@ -1,5 +1,7 @@
 """The keys of paths over edges (chains): one key for all the ways of writing a chain,
-and the reversed key for the chain taken the other way round."""
+and the reversed key for the chain taken the other way round. The edge fade's paths over
+one edge, each in its own geometry: those the edge diffraction has too, as it has them,
+and the jump of each wave across the boundary of its specular path."""
 
 from __future__ import annotations
 
@@ -9,9 +11,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from acoustic_spaces import Room, Scene
 from acoustic_spaces.engine import edge_paths
 from acoustic_spaces.engine.diffraction import EdgeDiffraction, find_edges
+from acoustic_spaces.engine.edge_fade import EdgeFade
 from acoustic_spaces.engine.model import TraceModel
+from acoustic_spaces.engine.simulate import simulate
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "validation"))
 
@@ -249,3 +254,246 @@ def test_an_edge_in_a_plane_next_to_it_has_one_key_whichever_side_the_plane_is_o
     keys = _keys(model, edges, [[roof], e, []], [[], e, [roof]])
     assert edge_paths.key_tuples(keys) == [((e,), ((roof,), ())), ((e,), ((), (roof,)))]
     np.testing.assert_array_equal(keys["face_plane"], [[-1], [-1]])
+
+
+#: An absorbing, scattering roof and wall; the other faces rigid.
+ROOF = {"absorption": [0.05, 0.1, 0.2, 0.3, 0.45, 0.6, 0.7, 0.8], "scattering": 0.15}
+WALL = {"absorption": [0.3, 0.25, 0.2, 0.15, 0.1, 0.1, 0.1, 0.1], "scattering": 0.05}
+#: A directive source, turned so that it sends differently along each way.
+DIRECTIVITY = {"pattern": [0.9, 0.8, 0.7, 0.5, 0.37, 0.25, 0.25, 0.25]}
+ORIENTATION = {"yaw": 25.0, "pitch": 35.0, "roll": 0.0}
+
+
+def _absorbing_room(
+    folder: Path, mode: str, top: float | None, wall: bool, listener=LISTENER
+) -> Room:
+    """The w scene with an absorbing roof: the roof 9 m long, a thin screen at x = 10
+    with its top at ``top`` (none for None) and, for ``wall``, an absorbing wall 5 m high
+    at x = -11, behind the source; the directive source; the early stage's image sources
+    with the edge diffraction in ``mode``, in pressure up to 500 Hz."""
+    roof = edge_diffraction.barrier_quads(9.0)
+    groups = [("roof", roof[:1]), ("hard", roof[1:])]
+    if top is not None:
+        groups.append(("hard", edge_diffraction.screen_quads(10.0, top)))
+    if wall:
+        groups.append(("wall", edge_diffraction.screen_quads(-11.0, 5.0)))
+    lines, faces = [], []
+    for name, quads in groups:
+        faces.append(f"g {name}")
+        for quad in quads:
+            base = len(lines)
+            lines += [f"v {x} {y} {z}" for x, y, z in quad]
+            faces.append("f " + " ".join(str(base + i + 1) for i in range(4)))
+    obj = folder / f"absorbing_{mode}_{top}_{wall}_{listener[2]}.obj"
+    obj.write_text("\n".join(lines + faces) + "\n")
+    scene = {
+        "geometry": {"file": str(obj)},
+        "materials": {
+            "hard": {"absorption": [0.0] * 8, "scattering": 0.0},
+            "roof": ROOF,
+            "wall": WALL,
+        },
+        "default_material": "hard",
+        "assignments": {"roof": "roof", "wall": "wall"} if wall else {"roof": "roof"},
+        "sources": [
+            {
+                "name": "s",
+                "position": list(SOURCE),
+                "directivity": DIRECTIVITY,
+                "orientation": ORIENTATION,
+            }
+        ],
+        "listeners": [{"name": "l", "position": list(map(float, listener))}],
+        "simulation": {
+            "early": {
+                "diffraction": mode,
+                "coherent_max_band_hz": 500,
+                "method": "image_sources",
+            },
+            "late": {"rays": 1000, "batches": 1},
+            "seed": 1,
+        },
+    }
+    return Room.from_scene(Scene.model_validate(scene))
+
+
+def _captured(room: Room) -> dict:
+    """What the simulation of ``room`` (one source, one listener) has as the edge fade's
+    terms are asked for: the fade (``fade``), the specular paths (``paths``), the fade's
+    paths over one edge (``singles``, EdgeFade._singles), the rows of the edge
+    diffraction's paths over one edge that EdgeDiffraction._combos keeps (``combos``)
+    and what EdgeDiffraction._single gives for them (``single``)."""
+    got: dict = {}
+    in_front, single, terms = EdgeDiffraction._in_front, EdgeDiffraction._single, EdgeFade.terms
+
+    def keep_combos(self, listener, paths, c):
+        got["combos"] = c
+        return in_front(self, listener, paths, c)
+
+    def keep_single(self, *args, **kwargs):
+        got["single"] = single(self, *args, **kwargs)
+        return got["single"]
+
+    def keep_singles(self, listener, paths, max_delay_s, bent=None):
+        got.update(fade=self, paths=paths)
+        got["singles"] = self._singles(np.asarray(listener, dtype=float), paths, max_delay_s)
+        return terms(self, listener, paths, max_delay_s, bent)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(EdgeDiffraction, "_in_front", keep_combos)
+        patch.setattr(EdgeDiffraction, "_single", keep_single)
+        patch.setattr(EdgeFade, "terms", keep_singles)
+        simulate(room, threads=1)
+    return got
+
+
+def _combo_keys(model: TraceModel, edges, c: dict) -> list:
+    """The keys of the edge diffraction's paths over one edge ``c`` (rows of
+    EdgeDiffraction._combos)."""
+    kind = c["kind"]
+    # Kind 1 reflects before the edge, 2 after it, 3 both (plane, then plane2).
+    planes = np.full((len(kind), 2, 1), -1, dtype=np.int64)
+    planes[:, 0, 0] = np.where((kind == 1) | (kind == 3), c["plane"], -1)
+    planes[:, 1, 0] = np.where(kind == 2, c["plane"], -1)
+    planes[kind == 3, 1, 0] = c["plane2"][kind == 3]
+    return edge_paths.key_tuples(edge_paths.chain_keys(model, edges, c["edge"][:, None], planes))
+
+
+def _chain_keys(chains: dict) -> list:
+    """The keys of the fade's paths over one edge ``chains`` (EdgeFade._singles)."""
+    count = len(chains["edge"])
+    return edge_paths.key_tuples(dict(chains["key"], ok=np.ones(count, dtype=bool)))
+
+
+@pytest.mark.parametrize("mode", ["direct", "first_order", "second_order"])
+def test_the_fade_s_paths_over_one_edge_are_the_edge_diffraction_s(
+    tmp_path: Path, mode: str
+) -> None:
+    """Of the paths over one edge the fade finds at the events of every candidate
+    specular path, those of the kinds the edge diffraction has in the mode are there
+    (EdgeDiffraction._chain_clear) where the edge diffraction keeps them (_combos), and
+    have its waves bit for bit (_term_core on their own ways, with the early stage's
+    amplitude): in the w scene with the screen's top at 0.62 m, an absorbing roof, an
+    absorbing wall behind the source and a directive source turned askew. The edge
+    diffraction's paths are all among the fade's here; with reflections in the mode,
+    some reflect before the edge and some after it."""
+    got = _captured(_absorbing_room(tmp_path, mode, 0.62, wall=True))
+    fade, chains = got["fade"], got["singles"]["chains"]
+    keys = _chain_keys(chains)
+    tau = chains["key"]["tau"]
+    theirs = set(_combo_keys(fade.model, fade.edges, got["combos"]))
+    own = [fade.covered(int(before), int(after)) for before, after in tau[:, 1:]]
+    there = {key for key, ok, mine in zip(keys, chains["exists"], own, strict=True) if ok and mine}
+    assert theirs <= set(keys)
+    # None the edge diffraction leaves out is there, and all it keeps are.
+    assert there == theirs
+    single = got["single"]
+    terms = chains["terms"]
+    at = {int(i): j for j, i in enumerate(terms["chain"])}
+    index = {key: i for i, key in enumerate(keys)}
+    in_line = set(single["in_line"].tolist())
+    seen = set()
+    for r, key in enumerate(_combo_keys(fade.model, fade.edges, single["c"])):
+        if r in in_line:
+            continue
+        j = at[index[key]]
+        np.testing.assert_array_equal(terms["waves"][j], single["waves"][r], err_msg=str(key))
+        assert terms["distance"][j] == single["distance"][r]
+        seen.add(tuple(tau[index[key]].tolist()))
+    assert (1, 0, 0) in seen
+    if mode != "direct":
+        assert {(1, 1, 0), (1, 0, 1)} <= seen, seen
+
+
+def _jump(rooms: list, keys: list, planes, column: int) -> np.ndarray:
+    """(B, M) the jump of the wave ``column`` of the fade's path over one edge with the
+    key ``keys[i](model, edges)`` in ``rooms[i]`` across the boundary of its specular
+    path P (off the geometric planes ``planes(model)``), relative to P, less 1: the
+    wave's term on the dark side (in ``rooms[1]``) less its term on the lit side (in
+    ``rooms[0]``), over P's pressure on the lit side (the square root of its energy,
+    times its spectrum in the coherent bands, times exp(-j k d))."""
+    waves, p = [], None
+    for room, key in zip(rooms, keys, strict=True):
+        got = _captured(room)
+        fade, paths, chains = got["fade"], got["paths"], got["singles"]["chains"]
+        model = fade.model
+        (i,) = [i for i, k in enumerate(_chain_keys(chains)) if k == key(model, fade.edges)]
+        (j,) = np.flatnonzero(chains["terms"]["chain"] == i)
+        waves.append(chains["terms"]["waves"][j, column])
+        # Lit where P is found, on the lit side only.
+        assert chains["terms"]["lit"][j, column] == (p is None)
+        asked = sorted(planes(model))
+        rows = [
+            r
+            for r in range(len(paths))
+            if paths.edge[r] < 0
+            and paths.order[r] == len(asked)
+            and sorted(model.geometric_plane[model.face_plane[paths.faces[r]]]) == asked
+        ]
+        if p is not None:
+            assert rows == []
+            break
+        (r,) = rows
+        wavenumber = fade.d.wavenumber
+        phase = np.ones(wavenumber.shape, dtype=complex)
+        phase[: fade.d.coherent] = paths.spectrum[r]
+        delay = np.exp(-1j * wavenumber * paths.distance_m[r])
+        p = np.sqrt(paths.energy[r])[:, None] * phase * delay
+    return (waves[1] - waves[0]) / p - 1.0
+
+
+@pytest.mark.parametrize(
+    "case, mode", [("leg", "first_order"), ("face", "second_order"), ("wall", "direct")]
+)
+def test_a_wave_jumps_by_its_specular_path_across_its_boundary(
+    tmp_path: Path, case: str, mode: str
+) -> None:
+    """Across the boundary of its specular path P, a wave of the fade's path over one
+    edge jumps by P to 1e-3 (with what the faces keep of a reflection, the source's
+    directivity along the way and the sizes' shares): its amplitude, the early stage's
+    on its own points, is P's on P's points. With an absorbing roof and a directive
+    source turned askew, 1e-6 m either side of the boundary: P off the roof, its leg
+    after the roof across the screen's top at 0.6 m, and the path over the top from the
+    source's image in the roof, its incident wave (leg); P off the roof, its reflection
+    point across the roof's far edge as the listener 6 m past that edge comes down
+    through 6/19 m, and the path over the edge, its wave off the roof (face); P off the
+    absorbing wall behind the source and then the roof, its last leg across the screen's
+    top at 17/27 m, and the path over the top from the source's image in both, its
+    incident wave (wall), where in direct mode the early stage weakens P's second
+    reflection for the roof's size. The reflection points of a path over an edge are
+    where its rays from just off the edge meet the faces, a little off P's: the jumps
+    are P to about 1e-4."""
+    delta = 1e-6
+
+    def roof(model):
+        return [_plane(model, 2, 0.0)]
+
+    def both(model):
+        return [_plane(model, 0, -11.0), _plane(model, 2, 0.0)]
+
+    def over_top(t, planes):
+        def key(model, edges):
+            # The planes before the edge in the key's order (edge_paths.chain_keys).
+            runs = np.full((1, 2, 2), -1, dtype=np.int64)
+            runs[0, 0, : len(planes(model))] = planes(model)
+            over = np.array([[_edge(edges, 10.0, t)]])
+            return edge_paths.key_tuples(edge_paths.chain_keys(model, edges, over, runs))[0]
+
+        return key
+
+    if case == "face":
+        z = 6.0 / 19.0
+        rooms = [
+            _absorbing_room(tmp_path, mode, None, False, (15.0, 0.0, z + delta)),
+            _absorbing_room(tmp_path, mode, None, False, (15.0, 0.0, z - delta)),
+        ]
+        keys = [lambda model, edges: ((_edge(edges, 9.0, 0.0),), ((), ()))] * 2
+        jump = _jump(rooms, keys, roof, 1)
+    else:
+        wall = case == "wall"
+        planes = both if wall else roof
+        top = 17.0 / 27.0 if wall else 0.6
+        tops = (top - delta, top + delta)
+        rooms = [_absorbing_room(tmp_path, mode, t, wall) for t in tops]
+        jump = _jump(rooms, [over_top(t, planes) for t in tops], planes, 0)
+    assert np.abs(jump).max() < 1e-3
