@@ -254,12 +254,16 @@ EDGE_ERRORS_DB = {
         "pressure": (2.20, 2.98, 2.60, 0.89, 0.80, 0.67, 0.76, 0.73),
         "energy": (_NOT,) * 8,
     },
-    # Over two edges (second_order): rigid blocks 0.3 to 3 m wide and two thin screens, and
-    # in pressure a barrier 1 m thick on a reflecting ground, whose paths over both edges
-    # take no reflection off the ground.
+    # Over two edges (second_order, and first_order and direct over thin slabs): rigid
+    # blocks 0.3 to 3 m wide and two thin screens; against a wave calculation, rigid slabs
+    # 1 to 30 cm thick, blocks 15 cm to 1 m wide with absorbing faces and openings 10 to
+    # 40 cm deep seen through ("Edge diffraction against the exact solution"; at 250 and
+    # 500 Hz in energy those of the opening 40 cm deep); and in pressure a barrier 1 m
+    # thick on a reflecting ground, whose paths over both edges take no reflection off
+    # the ground.
     "two edges": {
-        "pressure": (9.85, 6.96, 3.83, 5.66, 5.54, 5.18, 5.08, 5.40),
-        "energy": (1.86, 1.26, 0.74, 0.44, 0.30, 0.29, 0.23, 0.13),
+        "pressure": (9.77, 7.06, 3.89, 5.93, 5.74, 5.29, 5.13, 5.42),
+        "energy": (1.86, 1.23, 1.01, 0.52, 0.30, 0.18, 0.11, 0.06),
     },
     # Where a path's point on an edge reaches the edge's end: every edge fades out past
     # its free ends, at the corners of thin screens of 45 to 170 degrees (direct) and of
@@ -1420,15 +1424,26 @@ def material_spread(
     }
 
 
+def _over_two_edges(early) -> bool:
+    """Whether any of the ``early`` paths bends over two edges: a path over edges with
+    four corners more than its reflections (the source, the points on the two edges and
+    the listener)."""
+    points = getattr(early, "points", None)
+    if not points:
+        return False
+    return any(len(points[i]) == early.order[i] + 4 for i in np.flatnonzero(early.edge >= 0))
+
+
 def edge_errors(response, settings) -> dict[str, np.ndarray]:
     """{name: (bands,) dB} the method's errors over edges (:data:`EDGE_ERRORS_DB`) that
     ``response`` has, simulated with ``settings`` (the run's, not the scene's where they
     differ), in each band as the band adds its early paths: none without paths over an
-    edge; over two edges with ``second_order``, and with a path reflected on both sides
-    of an edge left out with ``one_side``. Each in the bands where a path over an edge
-    has energy (NaN in the others), and ``whole rows``, the error of the solver for
-    whole rows, in the bands where its path has: where that solver took a row's sound
-    whole, the paths over the row's edges have none."""
+    edge; over two edges where ``response`` has a path over two edges (with
+    ``second_order``, and over thin slabs with ``first_order`` and ``direct``), and with
+    a path reflected on both sides of an edge left out with ``one_side``. Each in the
+    bands where a path over an edge has energy (NaN in the others), and ``whole rows``,
+    the error of the solver for whole rows, in the bands where its path has: where that
+    solver took a row's sound whole, the paths over the row's edges have none."""
     early = response.early
     if early.edge is None:
         return {}
@@ -1444,7 +1459,7 @@ def edge_errors(response, settings) -> dict[str, np.ndarray]:
         names["one edge"] = over
         if settings.diffraction != "direct" and settings.diffraction_reflections == "one_side":
             names["one side"] = over
-        if settings.diffraction == "second_order":
+        if settings.diffraction == "second_order" or _over_two_edges(early):
             names["two edges"] = over
         names["corners of edges"] = over
     if whole.any():

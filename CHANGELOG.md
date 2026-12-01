@@ -417,8 +417,11 @@
   within 0.23 dB of a wave calculation in pressure (`--openings`; was 0.94 dB) and
   1.01 dB by default (was 0.94 dB): 1.0 dB low at 250 Hz through the 40 cm one, where
   it was within 0.01 dB. Over rows of several roofs, which paths over two edges at most
-  do not add up to, it is up to 2.3 dB further off than before. The scene's warning about thin slabs says what is left: the
-  path over both corners reflects nowhere.
+  do not add up to, it is up to 2.3 dB further off than before. The scene's warning
+  about thin slabs says what is left: the path over both corners reflects nowhere. The
+  method's error over two edges is listed wherever a response has a path over two
+  edges, with `first_order` and `direct` over thin slabs too, and takes the largest
+  differences these checks find (1.0 dB at 250 Hz in energy, was 0.74 dB).
 
 **Tests and CI**
 
