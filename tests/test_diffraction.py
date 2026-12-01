@@ -1431,7 +1431,9 @@ def test_tops_in_a_row_are_one_wave_in_the_bands_that_add_in_energy(
     # top's reflection takes off the incident wave's term what it would add: one wave,
     # in the bands that add in energy too. As two waves they read 6.5 to 9.4 dB above
     # the same bands in pressure; without the path over two lit edges, 4.2 to 5.7 dB
-    # above the free field.
+    # above the free field. With paths over two edges at most, the level of a row of
+    # tops is above the wave calculation's (validation/rows.py: two roofs 4 m wide and
+    # 2 m apart, both ends a centimetre above them, 0.8 to 1.7 dB): -6.1 to -5.4 dB.
     width = 5.0 if gap == 5.0 else 5.0 - gap / 2.0
     second = [
         [(x + width + gap, y, z) for x, y, z in quad]
@@ -1446,7 +1448,7 @@ def test_tops_in_a_row_are_one_wave_in_the_bands_that_add_in_energy(
         levels.append(edge_diffraction.whole_early_stage(room))
     pressure, energy = levels
     assert np.abs(energy[:4] - pressure[:4]).max() < 1.2, energy - pressure
-    assert -8.0 < min(pressure.min(), energy.min()) and max(pressure.max(), energy.max()) < -5.5
+    assert -8.0 < min(pressure.min(), energy.min()) and max(pressure.max(), energy.max()) < -5.0
 
 
 def _screen_from(x: float, y: float) -> list:
@@ -1830,7 +1832,7 @@ def test_a_path_over_a_screens_top_does_not_reflect_off_a_roof_level_with_it_els
     # 500 Hz was 4.2 to 4.6 dB above that a centimetre above the plane with second_order
     # (through the screen's end 3.2 to 7.8 dB, the two ways round 4.4 dB apart) and 4.4
     # to 5.4 dB below it with first_order (1.9 to 9.5 dB, 7.3 dB apart). Without it the
-    # two ways round agree, and with the level a centimetre above within 0.14 dB
+    # two ways round agree, and with the level a centimetre above within 0.15 dB
     # (first_order 0.37 dB). So too with the screen's ``top`` a millionth of a micrometre
     # off the plane, as two heights that are sums of other numbers differ. It was within
     # 0.22 dB there (through the end 0.30 dB) while the ray that tests the path round the
@@ -1962,7 +1964,7 @@ def test_past_the_end_of_a_screen_level_with_a_roof_as_a_centimetre_above(
     # the level up to 500 Hz was 3.2 to 3.4 dB above that a centimetre above the plane
     # with second_order; with first_order, whose single terms nearly cancel there, it
     # was 1.3 to 8.6 dB off. The two ways round agree, and with the level a centimetre
-    # above within 0.14 dB (first_order 0.50 dB up to 500 Hz and 1.23 dB above). Closer
+    # above within 0.12 dB (first_order 0.50 dB up to 500 Hz and 1.23 dB above). Closer
     # to the plane: the next test.
     extent = edge_diffraction.EXTENT
     x = -5.0 if screen_first else 10.0
@@ -1984,7 +1986,7 @@ def test_past_the_end_of_a_screen_level_with_a_roof_as_a_centimetre_above(
         # screen and with an endless one (Kirchhoff's approximation), each from a wave
         # calculation in two dimensions turned into a point source's: a centimetre above
         # the plane, -6.2 to -6.8 dB from 63 to 500 Hz. The engine, a centimetre inside
-        # the end, is 0.5 to 1.2 dB above that.
+        # the end, is 0.8 to 1.4 dB above that.
         reference = [-6.24, -6.47, -6.70, -6.84]
         np.testing.assert_allclose(levels[1e-2, 0][:4], reference, atol=1.5)
 
@@ -2171,14 +2173,18 @@ def test_a_flat_top_and_then_a_screen_exactly_in_its_plane(tmp_path: Path, coher
     # the source and the listener exactly in that plane. At the top's far edge the
     # top's reflection is on its boundary with the incident wave: one wave, in the
     # bands that add in energy too (as two waves they read 10 to 11 dB above the level
-    # 3 mm above the plane there). The level is that 3 mm above the plane within 1.5 dB
+    # 3 mm above the plane there). The level is that 3 mm above the plane within 2 dB
     # (with the source and the listener swapped it is 2.1 to 5.4 dB lower: a known
-    # issue).
+    # issue). 3 mm above, the path over the top's two edges taken together is up to
+    # 1.7 dB above their cascade (towards the wave calculation's level over a roof and
+    # then a screen, which the paths over the edges are 1.7 dB and more below,
+    # validation/rows.py); exactly in the plane that path leaves out its wave on both
+    # edges' boundaries, where the paths over one edge count once (1.9 dB at 125 Hz).
     quads = edge_diffraction.barrier_quads(3.0) + edge_diffraction.screen_quads(8.0)
     ends = np.array([[-10.0, 0.0, 0.0], [15.0, 0.0, 0.0]])
     level = _past(tmp_path, quads, *ends, coherent=coherent)
     above = _past(tmp_path, quads, *(ends + [0.0, 0.0, 3e-3]), coherent=coherent)
-    np.testing.assert_allclose(level, above, atol=1.7)
+    np.testing.assert_allclose(level, above, atol=2.0)
 
 
 def test_a_map_tests_the_faces_of_diffracting_edges_too(tmp_path: Path, monkeypatch) -> None:
@@ -3193,8 +3199,15 @@ def test_a_map_point_on_a_wall_in_line_with_the_source_hears_it() -> None:
 @pytest.mark.parametrize("swap", [False, True])
 def test_the_way_along_a_thick_barrier_s_top(tmp_path: Path, swap: bool) -> None:
     """The source and the listener at the height of a 1 m thick barrier's top, on either
-    side: just above it and just below the level is the same (within 0.1 dB), and on it
-    too. With both corners' paths it was 8 dB louder."""
+    side: just above it and just below the level is the same (within 0.05 dB), and on it
+    too. With both corners' paths it was 8 dB louder. The step left, 0.04 dB at 63 Hz, is
+    the path back over the top (over the far corner first), which the listener below the
+    plane does not have. With the source exactly in the plane and the listener above it,
+    the path over the far corner alone counts its term of the top's reflection, which
+    takes back the near corner's on its dark side, as the edge fade does just above the
+    plane, and the path over both corners carries all its waves: before, it left out its
+    waves on both their boundaries, the mean of its two sides, which the coupled corners'
+    terms no longer match (0.52 dB step)."""
     steps = (-1e-6, 0.0, 1e-6)
     if swap:
         level = np.concatenate(
@@ -3208,8 +3221,57 @@ def test_the_way_along_a_thick_barrier_s_top(tmp_path: Path, swap: bool) -> None
     else:
         room = _barrier(tmp_path, (-3.0, 0.0, 0.0), [(4.0, 0.3, dz) for dz in steps])
         level = _over_barrier(room, "second_order")
-    assert np.abs(level[2] - level[0]).max() < 0.1
+    assert np.abs(level[2] - level[0]).max() < 0.05
     np.testing.assert_allclose(level[1], level[0], atol=0.01)
+
+
+def test_a_source_in_the_plane_of_a_building_s_wall_on_a_hard_ground() -> None:
+    """A source 30 m before a building's wall, in its plane, on a hard ground, and a
+    listener 3 m in front of the wall past it: the paths round the wall's two upright
+    corners, and their copies off the ground, are those of a source 1 um off the plane
+    on the wall's side (within 0.01 dB). The path over the far corner alone counts its
+    term of the wall's reflection then, and so does its copy off the ground, which no
+    path over two edges has: with that term on the path over both corners, the copy's
+    was missing and the level 1.9 dB low at 63 Hz, and in wind the paths took the
+    weather's effect unlike just off the plane (tests/test_barriers_in_wind.py)."""
+    building = {"name": "h", "footprint": [[30, 0], [40, 0], [40, 10], [30, 10]], "height": 6}
+    corners = []
+    for y in (-1e-6, 0.0):
+        scene = Scene.model_validate(
+            {
+                "geometry": {
+                    "ground": {"extent": [[-60.0, -60.0], [90.0, 60.0]], "sky": 20.0},
+                    "buildings": [building],
+                },
+                "materials": {"hard": {"absorption": [0.02] * 8, "scattering": 0.0}},
+                "default_material": "hard",
+                "sources": [{"name": "s", "position": [0.0, y, 1.0]}],
+                "listeners": [{"name": "l", "position": [60.0, -3.0, 1.5]}],
+                "simulation": {
+                    "seed": 1,
+                    "early": {
+                        "method": "image_sources",
+                        "max_order": 1,
+                        "diffraction": "second_order",
+                        "diffraction_reflections": "both_sides",
+                        "rows": "edges",
+                    },
+                    "late": {"rays": 200},
+                    "ir_length_s": 0.3,
+                },
+            }
+        )
+        paths = early_paths(Room.from_scene(scene), "s", "l")
+        found = {}
+        for i in np.flatnonzero(paths.edge >= 0):
+            at = paths.points[i][1:-1]
+            at = at[at[:, 2] > 1e-6]  # the points on edges, not on the ground
+            if np.all(np.isin(np.round(at[:, 0], 6), (30.0, 40.0)) & (np.abs(at[:, 1]) < 1e-3)):
+                found[(int(paths.edge[i]), int(paths.order[i]), len(at))] = paths.energy[i, :4]
+        corners.append(found)
+    assert sorted(corners[0]) == sorted(corners[1]) and len(corners[0]) >= 4
+    for key, energy in corners[0].items():
+        np.testing.assert_allclose(10 * np.log10(corners[1][key] / energy), 0.0, atol=0.01)
 
 
 def _by_two_planes(width: float, case: str, near: float, early: dict | None = None) -> Room:

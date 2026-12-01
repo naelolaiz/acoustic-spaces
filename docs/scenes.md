@@ -69,9 +69,9 @@ that is more, twice the least distance at which a ray traced on the CPU meets a 
 opening, with air on both sides, does not count) and listeners within 1 cm of a source;
 it warns about models that are not closed (rays would escape), listeners so close to a
 surface or an opening that the late part comes out noisy, assignments that match
-nothing, and thin slabs, over whose top the edge diffraction finds too little sound
-(see [Thin slabs](validation.md#known-issues): draw a desk screen, a door leaf or a
-pane as one face). Errors exit with status 1, and with `--strict` warnings too. Normals
+nothing, and thin slabs, over whose top the early part's sound reflected near it is
+not a thin screen's (see [Thin slabs](validation.md#known-issues): draw a desk screen, a
+door leaf or a pane as one face). Errors exit with status 1, and with `--strict` warnings too. Normals
 may point either way:
 the room is the space the faces close off, found from the faces themselves (see
 [Walls, doors and openings](#walls-doors-and-openings)), and a panel standing in the
@@ -329,9 +329,11 @@ alone. Not counted: the scattering and the method, and a parameter that some dra
 undefined (a decay too slow for the response's length, say) gets none in that band.
 Of the method's errors, those over edges are listed where a response has paths over
 edges (`not_counted`), each with the largest difference of the level from the exact
-solution that [Validation](validation.md#edge-diffraction-against-the-exact-solution)
-finds in each band, as the band adds its paths in pressure or in energy: over one edge,
-over two (`second_order`), a path reflected on both sides of an edge left out
+solution or a wave calculation that
+[Validation](validation.md#edge-diffraction-against-the-exact-solution) finds in each
+band, as the band adds its paths in pressure or in energy: over one edge, over two
+(`second_order`, and `first_order` and `direct` over thin slabs), a path reflected on
+both sides of an edge left out
 (`one_side`), and where a path reaches an edge's end (at the corners of thin screens
 and of solid prisms, whose edges fade out past their ends). Where the [solver for whole
 rows](outdoor.md#sound-over-rows-of-barriers-and-buildings) carries a row's sound, its

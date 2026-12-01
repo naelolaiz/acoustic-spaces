@@ -429,6 +429,43 @@ def test_the_errors_over_edges_are_those_of_the_run_s_settings():
     assert list(spread["s", "a"].not_counted) == ["one edge", "two edges", "corners of edges"]
 
 
+@pytest.mark.parametrize("diffraction", ["first_order", "direct"])
+def test_paths_over_a_thin_slab_s_two_corners_list_the_error_over_two_edges(diffraction):
+    """``first_order`` and ``direct`` take the path over both corners of a slab thinner
+    than 10 cm, and list the error over two edges with it; over a thicker slab they have
+    no path over two edges, and do not. The listener is in the slab's shadow, above its
+    top's plane, where both have paths over one corner."""
+    for width, two in ((0.03, True), (0.3, False)):
+        scene = Scene.model_validate(
+            {
+                "geometry": {
+                    "ground": {"margin": 20},
+                    "buildings": [
+                        {
+                            "name": "slab",
+                            "footprint": [[0, -4], [width, -4], [width, 4], [0, 4]],
+                            "height": 2,
+                        }
+                    ],
+                },
+                "materials": {"hard": {"absorption": [0.1] * 8, "scattering": 0.0}},
+                "default_material": "hard",
+                "sources": [{"name": "s", "position": [-3.0, 0.2, 1.0]}],
+                "listeners": [{"name": "a", "position": [3.0 + width, -0.3, 3.0]}],
+                "simulation": {"early": {"diffraction": diffraction}},
+            }
+        )
+        room = Room.from_scene(scene)
+        result = simulate(room)
+        early = result["s", "a"].early
+        over = early.edge >= 0
+        # Corners but the reflections: S, the point on the edge (or on each of both), L.
+        corners = np.array([len(points) for points in early.points]) - early.order
+        assert set(corners[over]) == ({3, 4} if two else {3})
+        found = edge_errors(result["s", "a"], result.settings)
+        assert ("two edges" in found) == two
+
+
 def test_the_draws_come_out_the_same_with_what_they_share_as_each_alone():
     """The draws of a response share what does not depend on them
     (:class:`~acoustic_spaces.engine.reweight.Redraws`: the paths' counts and the
@@ -1651,7 +1688,9 @@ def _watched(patch: pytest.MonkeyPatch) -> tuple[list, list]:
 
     def ended(self) -> None:
         close(self)
-        closed.append(self._done.value)
+        # Without the lock, as _Workers reads it: a process killed while it held the
+        # lock never gives it back, and reading through it would wait for ever.
+        closed.append(self._done.get_obj().value)
 
     patch.setattr(uncertainty._Workers, "__init__", made)
     patch.setattr(uncertainty._Workers, "close", ended)

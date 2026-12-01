@@ -399,6 +399,29 @@
   apart, now 2.2 dB (0.12 dB on average, was 0.26). In first order an edge in line with
   a face along the way took a row one way and none the other: over a grid round prisms
   up to 0.34 dB apart, now 0.17 dB.
+- Fixed (results change): sound over two parallel edges whose way runs along a face of
+  each in one plane (the top or the end of a thin slab, the top of a thick wall or of a
+  roof) takes each pair of their terms by the uniform double transition function, with
+  `second_order`; `first_order` and `direct` bend the direct sound over the corners of
+  slabs thinner than 10 cm too. Over a rigid slab 1 to 30 cm thick, in its shadow and
+  in sight over it, the level is within 0.27 dB of a wave calculation in pressure and
+  0.52 dB by default (`validation/edge_diffraction.py --thin-slabs`); it was up to
+  9.2 dB low, and missing in the shadow with `first_order` and `direct`. Over slabs
+  whose faces absorb 0.5, with the source and the listener on either side of the top's
+  plane, it is within 0.75 dB of the wave solver's at 63 and 125 Hz (`--absorbing-slabs`;
+  it was 11 to 22 dB low); over a block 0.3 to 3 m wide within 0.49 dB of BTM (was
+  1.72 dB), with the source or the listener exactly in the top's plane as just above
+  it, and where one of them crosses that plane the level steps by up to 0.15 dB in the
+  bands that add in energy (was 1.1 dB); over one roof within 0.04 dB of
+  `validation/rows.py`'s (was 0.67 dB). Seen through an opening 10 to 40 cm deep it is
+  within 0.23 dB of a wave calculation in pressure (`--openings`; was 0.94 dB) and
+  1.01 dB by default (was 0.94 dB): 1.0 dB low at 250 Hz through the 40 cm one, where
+  it was within 0.01 dB. Over rows of several roofs, which paths over two edges at most
+  do not add up to, it is up to 2.3 dB further off than before. The scene's warning
+  about thin slabs says what is left: the path over both corners reflects nowhere. The
+  method's error over two edges is listed wherever a response has a path over two
+  edges, with `first_order` and `direct` over thin slabs too, and takes the largest
+  differences these checks find (1.0 dB at 250 Hz in energy, was 0.74 dB).
 
 **Tests and CI**
 
@@ -409,6 +432,10 @@
 - Changed: CI runs the tests on Windows and on the Intel Mac in two parts side by side,
   a job each, as under the sanitizers: in one job they took up to 112 of the Test step's
   120 minutes on Windows and 117 on the Intel Mac, and ran out of them on slower runners.
+- Fixed: the test that kills a worker process of the uncertainty's draws read the count
+  of the draws done through its lock, which the killed process may have held: the job
+  then waited until CI's limit (macOS, Python 3.10). It reads it without the lock, as
+  the draws themselves do.
 
 ## 4.3.0
 

@@ -553,7 +553,8 @@ class Room:
         """With edge diffraction, faces narrower than
         :data:`~acoustic_spaces.engine.diffraction.THIN_SLAB_M` between two corners of a
         solid that bend sound (:func:`~acoustic_spaces.engine.diffraction.thin_slabs`):
-        the early part's paths over them are missing or too low."""
+        sound bends over them nearly as over a thin screen, but in the early part the sound
+        reflected near them is not a thin screen's."""
         if self.scene.simulation.early.diffraction == "none" or not self._used("sources"):
             return []
         if np.any(self.face_materials == UNASSIGNED):  # a problem: no model to look at
@@ -571,11 +572,10 @@ class Room:
             f"{len(widths)} faces narrower than {100 * THIN_SLAB_M:g} cm lie between two "
             f"corners that bend sound, the narrowest {100 * float(widths.min()):.2g} cm wide "
             "(the top or the end of a thin slab, such as a desk screen, a door leaf or a "
-            f"pane drawn with its thickness; in {shown}): such a slab bends sound nearly as "
-            "a thin screen does, but the early part has no path over both corners with "
-            "first_order and direct, and too low a one with second_order, the more so the "
-            "thinner the slab; draw thin elements as one face (see Known issues in the "
-            "validation report)"
+            f"pane drawn with its thickness; in {shown}): sound bends over such a slab nearly "
+            "as over a thin screen, but in the early part the sound reflected near it is not "
+            "a thin screen's, its path over both corners reflecting nowhere; draw thin "
+            "elements as one face (see Known issues in the validation report)"
         ]
 
     def _air_pressure(self) -> list[str]:

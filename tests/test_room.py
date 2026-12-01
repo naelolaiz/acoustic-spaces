@@ -518,7 +518,7 @@ def _slab(x0: float, x1: float, y0: float = 1.0, y1: float = 3.0, top: float = 2
 @pytest.mark.parametrize("diffraction", ["first_order", "second_order", "direct"])
 def test_thin_slabs_are_warned_about(tmp_path: Path, diffraction: str) -> None:
     # A desk screen 3 cm thick: its top and its two ends are thin slab faces, over which
-    # the early part's paths are missing or too low.
+    # the early part's sound reflected near it is not a thin screen's.
     room = _slab_room(tmp_path, _slab(3.0, 3.03), diffraction)
     (warning,) = [w for w in room.warnings() if "thin slab" in w]
     assert warning.startswith(

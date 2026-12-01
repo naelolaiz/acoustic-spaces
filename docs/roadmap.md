@@ -129,14 +129,16 @@ Edge diffraction:
   by up to 6 dB where the way passes the end of one (see
   [Known issues](validation.md#known-issues-of-the-edge-fade)). Next: the paths over a
   row of edges near grazing taken as one, fading at the row's ends.
-- [ ] Reflections on paths over two edges (`second_order`): behind a thick barrier on a
-  hard ground the engine has one of the four paths over it, 1.7 to 5.7 dB low from
-  500 Hz up.
-- [ ] The path over the two corners of a thin slab (a desk screen, a door leaf or a pane
-  drawn with its thickness), from a model of two edges close together that tends to the
-  thin screen as the slab thins: `first_order` and `direct` have none, and
-  `second_order`'s is 5.3 dB low at 63 Hz and 2.6 dB at 1 kHz over a slab 3 cm thick (see
-  [Known issues](validation.md#known-issues)).
+- [ ] Reflections on paths over two edges (`second_order`, and over a thin slab's
+  corners with every setting): behind a thick barrier on a hard ground the engine has
+  one of the four paths over it, 1.9 to 5.9 dB low from 500 Hz up.
+- [x] The path over the two corners of a thin slab (a desk screen, a door leaf or a pane
+  drawn with its thickness), by the uniform double transition function of two edges
+  along a face they share, with `first_order` and `direct` too: over a rigid slab 1 to
+  30 cm thick within 0.27 dB of a wave calculation in pressure, where it was up to
+  9.2 dB low, and over absorbing slabs within 0.75 dB of the wave solver with the
+  source and the listener on either side of the top's plane (see
+  [Edge diffraction against the exact solution](validation.md#edge-diffraction-against-the-exact-solution)).
 - [ ] The path over two edges that the source's wave passes in a row, with
   `first_order` and `direct` too: without it the level just over a flat roof or along
   a wall in line with both is too low (6.4 dB at 63 Hz half a metre above a 10 m
@@ -194,8 +196,8 @@ Edge diffraction:
   that goes to and fro between a row's walls, and the bands above 500 Hz.
 - [ ] Paths over edges tested from the edge itself, not from just off it (a millionth
   of the model's size, a tenth of a millimetre at most): exactly in the plane of several
-  roofs in a row the level is up to 9 dB below that just above it, within twice that
-  distance below the plane 9 to 15 dB above that further below; near grazing incidence
+  roofs in a row the level is up to 9.9 dB below that just above it, within twice that
+  distance below the plane 9 to 16 dB above that further below; near grazing incidence
   the ray passes the next edge apart
   from the path's own line (0.06 mm above a screen's top 1 m past a roof, with the
   source 1 cm above the roof's plane).
