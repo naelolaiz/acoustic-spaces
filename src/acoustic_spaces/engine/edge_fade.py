@@ -121,6 +121,7 @@ import itertools
 
 import numpy as np
 
+from acoustic_spaces.directivity import Balloon, FirstOrder
 from acoustic_spaces.engine import edge_paths
 from acoustic_spaces.engine.clusters import Pages, hand_back
 from acoustic_spaces.engine.coherent import ground_factors, reflection_phases
@@ -172,6 +173,21 @@ _CHUNK = 4096
 _ALL_ORDERS = 4
 #: The pressure of a term, relative to its path, below which it is left out (-60 dB).
 _NEGLIGIBLE = 1e-3
+#: Each edge's factor in the bound of the pressure a path over edges can carry
+#: (:meth:`EdgeFade._bound`): each of the UTD coefficient's four terms carries at most
+#: half the free-field wave over the path's own length (on its boundary; for wedges from
+#: n = 1 to 2, every angle and kL from 1e-6 to 1e6), so the waves at one edge carry at
+#: most twice it. One is not a bound: over a flat top with the source and the listener
+#: in its plane, the incident wave and the reflection off the top carry 1.08 times it.
+_EDGE_BOUND = 2.0
+#: A path over edges is evaluated where the energy its bound allows, times this, reaches
+#: the floor of the paths :meth:`EdgeFade.join` keeps: one left out carries less than a
+#: quarter of the floor.
+_BOUND_MARGIN = 4.0
+#: Whether each path over edges evaluated in its own geometry is checked against its
+#: bound (:meth:`EdgeFade._within_bound`, AssertionError where it carries more): on in
+#: the tests, off otherwise.
+CHECK_BOUND = False
 #: The Fresnel integrals of the paths over two edges (:meth:`EdgeFade._joint_weights`)
 #: run over path differences up to this many half wavelengths (nine Fresnel zones), in
 #: steps of :data:`_LEVEL_STEP`. For a straight edge that is within 0.002 of the exact
@@ -852,10 +868,7 @@ class EdgeFade:
                 go["image"] = image
                 go["mirror"] = self.d._mirror(go["planes"])
                 go["with_faces"] = np.ones(len(image), dtype=bool)
-        squared = max(
-            float(np.sum((listener - self.d.source) ** 2)), (_TOLERANCE * self.d.size) ** 2
-        )
-        floor = MIN_RELATIVE_ENERGY / (4.0 * np.pi * squared)
+        floor = self._floor(listener)
         self._pages = Pages()
         parts = [
             self._combine(listener, go, k, t, floor)
@@ -942,7 +955,57 @@ class EdgeFade:
         )
         return EarlyReflections.concatenate([paths, added], paths.energy.shape[1])
 
+    def _floor(self, listener) -> float:
+        """The least energy of the paths over edges :meth:`join` keeps at ``listener``:
+        :data:`MIN_RELATIVE_ENERGY` of the direct sound in free field (as the edge
+        diffraction's)."""
+        squared = max(
+            float(np.sum((listener - self.d.source) ** 2)), (_TOLERANCE * self.d.size) ** 2
+        )
+        return MIN_RELATIVE_ENERGY / (4.0 * np.pi * squared)
+
     # -- paths over edges, each in its own geometry (not yet part of the terms) ---------
+
+    def _bound(self, length, n: int) -> np.ndarray:
+        """(C, B) the most pressure a path over ``n`` edges ``length`` (C,) long can carry
+        in each band, on either side of any boundary: the free-field wave over that
+        length with the source's largest directivity (:func:`_largest_weights`) and the
+        air, times :data:`_EDGE_BOUND` for each edge (the faces keep at most what comes
+        to them)."""
+        d = self.d
+        weights = _largest_weights(d.directivity, len(d.air))
+        length = np.asarray(length, dtype=float)
+        free = np.sqrt(weights * np.exp(-np.outer(length, d.air)) / (4.0 * np.pi))
+        return free / length[:, None] * _EDGE_BOUND**n
+
+    def _kept(self, length, n: int, floor: float) -> np.ndarray:
+        """(C,) whether the paths over ``n`` edges ``length`` (C,) long are evaluated:
+        where the energy their bound (:meth:`_bound`) allows in some band, times
+        :data:`_BOUND_MARGIN`, reaches ``floor``."""
+        if not len(length):
+            return np.zeros(0, dtype=bool)
+        return (_BOUND_MARGIN * self._bound(length, n) ** 2).max(axis=1) >= floor
+
+    def _within_bound(self, waves, chain, length, n: int) -> None:
+        """With :data:`CHECK_BOUND`, raise AssertionError where a path over ``n`` edges
+        carries more than its bound (:meth:`_bound`) in some band: the sum of the
+        magnitudes of all its waves, ``waves`` (W, ..., B, M) of its ways, each the way
+        of the path ``chain`` (W,), at its shortest ``length`` (W,)."""
+        if not CHECK_BOUND or not len(chain):
+            return
+        count, bands = len(chain), waves.shape[-2]
+        own, way = np.unique(chain, return_inverse=True)
+        carried = np.zeros((len(own), *waves.shape[-2:]))
+        np.add.at(carried, way, np.abs(waves.reshape(count, -1, *waves.shape[-2:])).sum(axis=1))
+        shortest = np.full(len(own), np.inf)
+        np.minimum.at(shortest, way, length)
+        ratio = carried.max(axis=2) / self._bound(shortest, n)
+        if (ratio > 1.0).any():
+            worst = np.unravel_index(np.argmax(ratio), ratio.shape)
+            raise AssertionError(
+                f"a path over {n} edges (chain {own[worst[0]]}) carries {ratio[worst]:.6g} "
+                f"times its bound in band {worst[1]} of {bands}"
+            )
 
     def _paths(self, listener, paths: EarlyReflections, max_delay_s) -> list[tuple[int, dict]]:
         """Every candidate specular path at ``listener``: those found in ``paths``
@@ -993,8 +1056,9 @@ class EdgeFade:
         ``phi_r``), and ``exists``, ``reflected`` (K, 2, m, 3) and ``faces`` (K, 2, m):
         whether it is there, its legs clear and each reflection on a face of its plane,
         and the points and faces it reflects at
-        (:meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._chain_clear`). Those
-        that are there have their ``terms`` (:meth:`_single_terms`), with ``chain``, the
+        (:meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._chain_clear`), and
+        ``kept``, whether its bound reaches the floor (:meth:`_kept`). Those that are
+        there and kept have their ``terms`` (:meth:`_single_terms`), with ``chain``, the
         index of each among ``chains``."""
         d, edges = self.d, self.edges
         groups = self._paths(listener, paths, max_delay_s)
@@ -1037,7 +1101,9 @@ class EdgeFade:
         chains["exists"], chains["reflected"], chains["faces"] = d._chain_clear(
             points, chains["planes"], chains["edge"][:, None], chains["t_k"][:, None]
         )
-        there = np.flatnonzero(chains["exists"])
+        length = chains["r1"] + chains["r2"]
+        chains["kept"] = self._kept(length, 1, self._floor(listener))
+        there = np.flatnonzero(chains["exists"] & chains["kept"])
         terms = [
             self._single_terms(listener, paths, _subset(chains, there[begin : begin + _CHUNK]))
             for begin in range(0, len(there), _CHUNK)
@@ -1049,6 +1115,8 @@ class EdgeFade:
             for key in (terms[0] if terms else ())
         }
         chains["terms"]["chain"] = there
+        if len(there):
+            self._within_bound(chains["terms"]["waves"], there, length[there], 1)
         chains["key"] = {name: keys[name][first] for name in ("edges", "planes", "tau")}
         rows = np.concatenate([go["row"] for _, go in groups])  # in paths, by path
         keep = number >= 0
@@ -1267,38 +1335,45 @@ class EdgeFade:
         self, listener, paths: EarlyReflections, max_delay_s, singles: dict | None = None
     ) -> dict | None:
         """The paths over two edges at the events of every candidate specular path at
-        ``listener`` (:meth:`_paths`), each in its own geometry; None where there are
-        none.
+        ``listener`` (:meth:`_paths`) and on the legs of every path over one edge of
+        ``singles``, each in its own geometry; None where there are none.
 
         Of each path, in its own order of reflections and in each other order that gives
         the same image (:meth:`_orders`), they go over an edge at one event and over
         another at a later one, or over two edges on one leg, either first
         (:meth:`_event_pairs`): from the path's image in its planes before the first
         event, off its planes between the two events, to its image in its planes after
-        the second (at a reflection, the edge's face takes the reflection's place). Each
-        one's key (:func:`~acoustic_spaces.engine.edge_paths.chain_keys`) names it once
-        for all the pairs of events that give it; one with a plane of an edge's faces
-        next to that edge would reflect twice at the edge's own point, and is left out,
-        as over one edge (:meth:`_singles`). The path over the two edges of each key is
-        found with its planes
+        the second (at a reflection, the edge's face takes the reflection's place). Of
+        each path over one edge of ``singles`` (from :meth:`_singles`, or None), there
+        or not, they go over its edge and over another on one of its own legs or at one
+        of its own reflections (:meth:`_on_own_way`). Each one's key
+        (:func:`~acoustic_spaces.engine.edge_paths.chain_keys`) names it once for all the
+        pairs that give it, those of the candidate paths first; one with a plane of an
+        edge's faces next to that edge would reflect twice at the edge's own point, and
+        is left out, as over one edge (:meth:`_singles`). The path over the two edges of
+        each key is found with its planes
         (:meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._pair_geometry`),
-        and those that are there have their terms (:meth:`_double_terms`), with
-        ``singles`` (from :meth:`_singles`, or None) for the paths over one edge alone
-        that their geometric waves continue.
+        and those that are there and whose bound reaches the floor (:meth:`_kept`) have
+        their terms (:meth:`_double_terms`), with ``singles`` for the paths over one edge
+        alone that their geometric waves continue.
 
-        Returns, for each pair of events and edges with a key: ``path`` (the candidate
-        path, numbered as :meth:`_table` numbers them), ``row`` (its row in ``paths``,
-        -1 where it is not found), ``at`` (N, 2: the two events), ``edges`` (N, 2) and
-        ``number`` (the key's); and ``chains``, the path over two edges of each key (that
-        of the first pair with it, in their order): ``path``, ``at``, ``edges``,
-        ``planes`` (K, 3, m: the planes before the first edge, from the source on, those
-        between the edges and those after the second, each padded with -1), ``key`` (its
-        edges, planes and tau), ``geometry`` (what _pair_geometry gives, K rows) and
-        ``exists`` (K,), whether it is there (the geometry's ``ok``: on both edges, by
-        ``max_delay_s``, each edge in the open side of the other, its legs clear and each
-        reflection on a face of its plane). Those that are there have their ``terms``
-        (:meth:`_double_terms`; none for one the ends of its edges leave out there), with
-        ``chain``, the index among ``chains`` of the path of each way."""
+        Returns, for each pair with a key: ``path`` (the candidate path, numbered as
+        :meth:`_table` numbers them; for a pair on the way of a path over one edge, the
+        candidate path that has that one), ``row`` (its row in ``paths``, -1 where it is
+        not found), ``at`` (N, 2: the two events, -1 on the way of a path over one
+        edge), ``edges`` (N, 2), ``single`` (the path over one edge among ``singles``
+        whose way it is on, -1 at a candidate path's events) and ``number`` (the key's);
+        and ``chains``, the path over two edges of each key (that of the first pair with
+        it, in their order): ``path``, ``at``, ``edges``, ``single``, ``planes`` (K, 3, m:
+        the planes before the first edge, from the source on, those between the edges and
+        those after the second, each padded with -1), ``key`` (its edges, planes and
+        tau), ``geometry`` (what _pair_geometry gives, K rows), ``exists`` (K,), whether
+        it is there (the geometry's ``ok``: on both edges, by ``max_delay_s``, each edge
+        in the open side of the other, its legs clear and each reflection on a face of
+        its plane), and ``kept`` (K,), whether its bound over its length reaches the
+        floor. Those that are there and kept have their ``terms`` (:meth:`_double_terms`;
+        none for one the ends of its edges leave out there), with ``chain``, the index
+        among ``chains`` of the path of each way."""
         d, edges = self.d, self.edges
         groups = self._paths(listener, paths, max_delay_s)
         if not groups:
@@ -1309,6 +1384,21 @@ class EdgeFade:
             for order, rows in orders:
                 parts += self._event_pairs(go, k, rows, order, first, max_delay_s)
             first += len(go["fail"])
+        for part in parts:
+            part["single"] = np.full(len(part["path"]), -1, dtype=np.int64)
+        if singles is not None:
+            over_one = singles["chains"]
+            for part in self._on_own_way(
+                over_one["edge"][:, None], over_one["planes"], listener, max_delay_s
+            ):
+                single = part["chain"]
+                part.update(
+                    path=over_one["path"][single],
+                    at=np.full((len(single), 2), -1, dtype=np.int64),
+                    single=single,
+                )
+                del part["chain"]
+                parts.append(part)
         if not parts:
             return None
         width = max(part["planes"].shape[2] for part in parts)
@@ -1321,7 +1411,8 @@ class EdgeFade:
         chosen, number = edge_paths.once(keys)
         if not len(chosen):
             return None
-        chains = {key: pairs[key][chosen] for key in ("path", "at", "edges", "planes")}
+        names = ("path", "at", "edges", "single", "planes")
+        chains = {key: pairs[key][chosen] for key in names}
         chains["key"] = {name: keys[name][chosen] for name in ("edges", "planes", "tau")}
         parts = [
             d._pair_geometry(
@@ -1334,16 +1425,18 @@ class EdgeFade:
             )
             for begin in range(0, len(chosen), _CHUNK)
         ]
-        chains["geometry"] = {
+        chains["geometry"] = geometry = {
             key: np.concatenate([part[key] for part in parts]) for key in parts[0]
         }
-        chains["exists"] = chains["geometry"]["ok"]
-        there = np.flatnonzero(chains["exists"])
+        chains["exists"] = geometry["ok"]
+        length = geometry["r0"] + geometry["r1"] + geometry["r2"]
+        chains["kept"] = self._kept(length, 2, self._floor(listener))
+        there = np.flatnonzero(chains["exists"] & chains["kept"])
         terms = []
         for begin in range(0, len(there), _CHUNK):
             rows = there[begin : begin + _CHUNK]
             chunk = {key: chains[key][rows] for key in ("edges", "planes")}
-            chunk["geometry"] = _subset(chains["geometry"], rows)
+            chunk["geometry"] = _subset(geometry, rows)
             part = self._double_terms(listener, chunk, singles)
             if part is not None:
                 part["chain"] = rows[part.pop("rows")]
@@ -1352,9 +1445,12 @@ class EdgeFade:
             key: np.concatenate([part[key] for part in terms])
             for key in (terms[0] if terms else ())
         }
+        if terms:
+            way = chains["terms"]
+            self._within_bound(way["waves"], way["chain"], way["distance"], 2)
         rows = np.concatenate([go["row"] for _, go in groups])  # in paths, by path
         keep = number >= 0
-        out = {name: pairs[name][keep] for name in ("path", "at", "edges")}
+        out = {name: pairs[name][keep] for name in ("path", "at", "edges", "single")}
         out["row"] = rows[out["path"]]
         out["number"] = number[keep]
         out["chains"] = chains
@@ -1452,6 +1548,137 @@ class EdgeFade:
             count = len(self.edges)
             return np.repeat(np.arange(n), count), np.tile(np.arange(count), n)
         return self._of_planes(planes[:, place // 2])
+
+    def _on_own_way(self, chain_edges, chain_planes, listener, max_delay_s) -> list[dict]:
+        """The paths over one edge more than the paths over the edges ``chain_edges``
+        (K, n) in turn off ``chain_planes`` (K, n + 1, m: each run from the source on,
+        padded with -1), whether those are there or not: over a further edge on one of
+        their own legs or at one of their own reflections, as a candidate path goes over
+        an edge at one of its events (:meth:`_pairs`): on a leg any edge but those of the
+        planes the leg reflects off at its ends, at a reflection those of its plane,
+        whose face takes the reflection's place. A further edge is kept where the source
+        mirrored in the planes before it and the listener mirrored back in those after
+        it lie in its open side, off its line, where it comes first and where it comes
+        last; where a path over it can arrive by ``max_delay_s`` (:func:`_arrives`, the
+        shortest way over its line between the two, which the path over all the edges
+        is never shorter than); and, where no plane lies between it and the edge before
+        or after it, where the two are a pair each with part of the other in its open
+        side (EdgeDiffraction._edge_pairs). Returns one dict for each place along the
+        way and block of paths: ``chain`` (the path it comes from), ``edges`` (N, n + 1)
+        and ``planes`` (N, n + 2, m)."""
+        model, edges, speed = self.model, self.edges, self.d.speed_of_sound
+        chain_edges = np.asarray(chain_edges, dtype=np.int64)
+        planes = np.asarray(chain_planes, dtype=np.int64)
+        count, n = chain_edges.shape
+        m = planes.shape[2]
+        sizes = np.sum(planes >= 0, axis=2)  # (K, n + 1)
+        geometric = self._geometric(planes)
+        # Along the way, place j after the first j entries of the runs one after the
+        # other: the source mirrored in the planes before it, the listener mirrored
+        # back in those from it on.
+        flat = planes.reshape(count, -1)
+        sources = [np.array(np.broadcast_to(self.d.source, (count, 3)), dtype=float)]
+        for j in range(flat.shape[1]):
+            sources.append(_mirrored(model, sources[-1], flat[:, j : j + 1]))
+        listeners = [np.array(np.broadcast_to(listener, (count, 3)), dtype=float)]
+        for j in reversed(range(flat.shape[1])):
+            listeners.insert(0, _mirrored(model, listeners[0], flat[:, j : j + 1]))
+        mutual = np.zeros((len(edges), len(edges)), dtype=bool)
+        pairs = self.d._edge_pairs()
+        mutual[pairs[:, 0], pairs[:, 1]] = True
+        block = max(1, _BLOCK // max(len(edges), 1))
+        out = []
+        for run in range(n + 1):
+            # Leg q of the run (after its first q planes), then its reflection q (off its
+            # q-th plane): the run's first `low` planes come before the further edge and
+            # those from its q-th on after it.
+            places = [(q, True) for q in range(m + 1)] + [(q, False) for q in range(1, m + 1)]
+            for q, leg in places:
+                low = q if leg else q - 1
+                rows = np.flatnonzero(sizes[:, run] >= q)
+                for begin in range(0, len(rows), block):
+                    part = rows[begin : begin + block]
+                    if leg:
+                        row = np.repeat(part, len(edges))
+                        edge = np.tile(np.arange(len(edges)), len(part))
+                        near = np.zeros(len(row), dtype=bool)
+                        for end in (q - 1, q):  # the planes at the leg's ends
+                            if 0 <= end < m:
+                                plane = geometric[row, run, end]
+                                near |= (plane >= 0) & (
+                                    (self._edge_plane[edge, 0] == plane)
+                                    | (self._edge_plane[edge, 1] == plane)
+                                )
+                        row, edge = row[~near], edge[~near]
+                    else:
+                        index, edge = self._of_planes(planes[part, run, q - 1])
+                        row = part[index]
+                    before = sources[run * m + low][row]
+                    after = listeners[run * m + q][row]
+                    keep = _arrives(edges, edge, before, after, speed, max_delay_s)
+                    if run == 0:
+                        keep &= _in_open_side(edges, edge, before, self.tolerance)
+                    if run == n:
+                        keep &= _in_open_side(edges, edge, after, self.tolerance)
+                    if run > 0 and low == 0:
+                        keep &= mutual[chain_edges[row, run - 1], edge]
+                    if run < n:
+                        last = q == sizes[row, run]
+                        keep &= ~last | mutual[edge, chain_edges[row, run]]
+                    row, edge = row[keep], edge[keep]
+                    if not len(row):
+                        continue
+                    runs = np.full((len(row), n + 2, m), -1, dtype=np.int64)
+                    runs[:, :run] = planes[row, :run]
+                    runs[:, run, :low] = planes[row, run, :low]
+                    runs[:, run + 1, : m - q] = planes[row, run, q:]
+                    runs[:, run + 2 :] = planes[row, run + 1 :]
+                    out.append(
+                        {
+                            "chain": row,
+                            "edges": np.column_stack(
+                                [chain_edges[row, :run], edge, chain_edges[row, run:]]
+                            ),
+                            "planes": runs,
+                        }
+                    )
+        return out
+
+    def _triples(self, listener, doubles: dict | None, max_delay_s) -> dict | None:
+        """The paths over three edges in turn on the ways of the paths over two edges of
+        ``doubles`` (from :meth:`_doubles`), there or not: over their two edges and a
+        third on one of their own legs or at one of their own reflections
+        (:meth:`_on_own_way`), each key once
+        (:func:`~acoustic_spaces.engine.edge_paths.chain_keys`; none with a plane of an
+        edge's faces next to that edge), found but not evaluated; None where there are
+        none.
+
+        Returns, for each with a key: ``double`` (the path over two edges among the
+        chains of ``doubles`` whose way it is on), ``edges`` (N, 3) and ``number`` (the
+        key's); and ``chains``, the first of each key: ``double``, ``edges``, ``planes``
+        (K, 4, m) and ``key`` (its edges, planes and tau)."""
+        if doubles is None:
+            return None
+        over_two = doubles["chains"]
+        parts = self._on_own_way(over_two["edges"], over_two["planes"], listener, max_delay_s)
+        if not parts:
+            return None
+        pairs = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
+        keys = edge_paths.chain_keys(self.model, self.edges, pairs["edges"], pairs["planes"])
+        keys["ok"] &= np.all(keys["face_plane"] < 0, axis=1)
+        chosen, number = edge_paths.once(keys)
+        if not len(chosen):
+            return None
+        keep = number >= 0
+        chains = {"double": pairs["chain"][chosen]}
+        chains.update({key: pairs[key][chosen] for key in ("edges", "planes")})
+        chains["key"] = {name: keys[name][chosen] for name in ("edges", "planes", "tau")}
+        return {
+            "double": pairs["chain"][keep],
+            "edges": pairs["edges"][keep],
+            "number": number[keep],
+            "chains": chains,
+        }
 
     def _double_terms(self, listener, chains: dict, singles: dict | None) -> dict | None:
         """The terms of the paths over two edges ``chains`` (:meth:`_doubles`, those that
@@ -3667,6 +3894,22 @@ def _each_with_each(first: np.ndarray, second: np.ndarray, n: int):
     one = np.repeat(np.arange(len(first)), times)
     offset = np.arange(len(one)) - np.repeat(np.cumsum(times) - times, times)
     return one, start[first[one]] + offset
+
+
+def _largest_weights(directivity, bands: int) -> np.ndarray:
+    """(B,) the largest energy weight of ``directivity`` in each band, over every
+    direction (ones for none): a first-order pattern's on its axis, a balloon's largest
+    on its grid (read bilinearly between its points, as the weights are, nothing is
+    larger; an array's sound near it, Balloon.near, is not bounded by it)."""
+    if directivity is None:
+        return np.ones(bands)
+    if isinstance(directivity, FirstOrder):
+        a = np.asarray(directivity.a, dtype=float)
+        return 1.0 / (a**2 + (1.0 - a) ** 2 / 3.0)
+    if isinstance(directivity, Balloon):
+        table = directivity.table
+        return table.reshape(-1, table.shape[-1]).max(axis=0)
+    raise TypeError(f"no largest weight for {type(directivity).__name__}")
 
 
 def _commuted(model, seqs: np.ndarray) -> np.ndarray:

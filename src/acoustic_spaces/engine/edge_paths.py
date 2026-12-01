@@ -67,7 +67,8 @@ def chain_keys(model, edges, chain_edges, chain_planes) -> dict:
             for run, last in ((i, True), (i + 1, False)):
                 there = runs[:, run]
                 face = (there >= 0) & ((there == own[:, i, :1]) | (there == own[:, i, 1:]))
-                face &= _next_to(model, there, last)
+                rows = np.flatnonzero(face.any(axis=1))  # the others have none to leave out
+                face[rows] &= _next_to(model, there[rows], last)
                 drop[:, run] |= face
                 dropped[:, i] += face.sum(axis=1)
                 face_plane[:, i] = np.maximum(
@@ -79,7 +80,10 @@ def chain_keys(model, edges, chain_edges, chain_planes) -> dict:
         runs = _packed(np.where(drop, -1, runs))
     ok = np.all(dropped <= 1, axis=1)
     face_plane = np.where(dropped == 1, face_plane, -1)
-    runs = np.stack([_canonical(model, runs[:, j]) for j in range(n + 1)], axis=1)
+    # A run of one plane or none is in canonical order as it is.
+    for j in range(n + 1):
+        rows = np.flatnonzero(np.sum(runs[:, j] >= 0, axis=1) > 1)
+        runs[rows, j] = _canonical(model, runs[rows, j])
     return {
         "edges": chain_edges,
         "planes": runs,

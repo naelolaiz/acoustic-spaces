@@ -4,7 +4,10 @@ one edge, each in its own geometry: those the edge diffraction has too, as it ha
 and the jump of each wave across the boundary of its specular path. Its paths over two
 edges, with planes before, between and after them: those the edge diffraction has, as it
 has them, and those with planes as the edge diffraction's from an image, or in a scene
-unfolded in the planes between."""
+unfolded in the planes between. Its paths over two edges on the way of each path over
+one, there or not, and over three on the way of each path over two; and the bound of
+the pressure a path over edges can carry, which every path the fade evaluates here is
+checked against."""
 
 from __future__ import annotations
 
@@ -15,7 +18,7 @@ import numpy as np
 import pytest
 
 from acoustic_spaces import Room, Scene
-from acoustic_spaces.engine import edge_paths
+from acoustic_spaces.engine import edge_fade, edge_paths
 from acoustic_spaces.engine.coherent import reflection_phases
 from acoustic_spaces.engine.diffraction import EdgeDiffraction, find_edges
 from acoustic_spaces.engine.edge_fade import EdgeFade
@@ -32,6 +35,13 @@ EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 SOURCE, LISTENER = (-10.0, 0.0, 1.0), (15.0, 0.0, 1.0)
 #: The wall 5 m high behind the source in the w scene.
 _WALL_BEHIND = edge_diffraction.screen_quads(-11.0, 5.0)
+
+
+@pytest.fixture(autouse=True)
+def _check_bound(monkeypatch) -> None:
+    """Every path over edges the fade evaluates is checked against its bound
+    (EdgeFade._within_bound)."""
+    monkeypatch.setattr(edge_fade, "CHECK_BOUND", True)
 
 
 def _w_scene(tmp_path: Path, top: float, wall: bool = False):
@@ -516,8 +526,9 @@ def _pairs_captured(room: Room) -> dict:
     terms are asked for: the fade (``fade``), the specular paths (``paths``), the
     candidate specular paths (``candidates``, EdgeFade._paths), the fade's paths over one
     edge (``singles``, EdgeFade._singles) and over two (``doubles``, EdgeFade._doubles),
-    and what EdgeDiffraction._pair_waves gives for the edge diffraction's own paths over
-    two edges (``ed``, in EdgeDiffraction._double)."""
+    the listener and the longest delay they are found for (``listener``,
+    ``max_delay_s``), and what EdgeDiffraction._pair_waves gives for the edge
+    diffraction's own paths over two edges (``ed``, in EdgeDiffraction._double)."""
     got: dict = {"ed": []}
     pair_waves, double = EdgeDiffraction._pair_waves, EdgeDiffraction._double
     terms = EdgeFade.terms
@@ -539,6 +550,7 @@ def _pairs_captured(room: Room) -> dict:
     def keep_chains(self, listener, paths, max_delay_s, bent=None):
         at = np.asarray(listener, dtype=float)
         got.update(fade=self, paths=paths, candidates=self._paths(at, paths, max_delay_s))
+        got.update(listener=at, max_delay_s=max_delay_s)
         got["singles"] = self._singles(at, paths, max_delay_s)
         got["doubles"] = self._doubles(at, paths, max_delay_s, got["singles"])
         return terms(self, listener, paths, max_delay_s, bent)
@@ -769,3 +781,158 @@ def test_a_path_over_two_edges_off_a_wall_before_them_is_the_path_from_the_sourc
     phase[:coherent] = reflection_phases(model, np.array([face]), np.array([cosine]), coherent)[0]
     expected = out["common"][w] * kept[:, None] * phase
     np.testing.assert_allclose(terms["common"][way], expected, rtol=1e-12, atol=0.0)
+
+
+def _keys_of(chains: dict) -> list:
+    """The keys (edge_paths.key_tuples) of the fade's chains ``chains`` (of
+    EdgeFade._singles, _doubles or _triples), all with one."""
+    count = len(chains["key"]["edges"])
+    return edge_paths.key_tuples(dict(chains["key"], ok=np.ones(count, dtype=bool)))
+
+
+@pytest.mark.parametrize(
+    "top, wall, there",
+    [(0.66, True, True), (0.668, True, False), (0.052, False, False), (0.0535, False, True)],
+    ids=["wall_before_the_cut", "wall_past_the_cut", "roof_off_its_face", "roof_on_its_face"],
+)
+def test_the_paths_over_two_edges_on_the_way_of_a_path_over_one_are_there_on_both_sides(
+    tmp_path: Path, top: float, wall: bool, there: bool
+) -> None:
+    """The fade goes over a second edge on each leg and at each reflection of each of its
+    paths over one edge, whether that is there or not (EdgeFade._on_own_way). In the w
+    scene with a wall 5 m high behind the source, the path over the roof's edge at x = 0
+    off the wall, (S, [wall], E0, L), is cut by the screen's top at 2/3 m (there with
+    the top at 0.66 m, not at 0.668 m); on its leg after E0 the fade goes over the top
+    too, (S, [wall], E0, E, L), there on both sides of the cut. In the w scene the path
+    over the screen's top off the roof, (S, [roof], E, L), reflects off the roof past its
+    far edge F with the top below 0.0526 m (not there at 0.052 m, there at 0.0535 m); at
+    that reflection the fade goes over F, the roof's face in the reflection's place,
+    (S, F, E, L), there on both sides."""
+    quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, top)
+    if wall:
+        quads += _WALL_BEHIND
+    got = _pairs_captured(_rigid_room(tmp_path, "w", quads, SOURCE, LISTENER))
+    fade, singles, doubles = got["fade"], got["singles"]["chains"], got["doubles"]
+    e0, f, e = (_edge(fade.edges, x, z) for x, z in ((0.0, 0.0), (9.0, 0.0), (10.0, top)))
+    if wall:
+        plane = _plane(fade.model, 0, -11.0)
+        single = _keys_of(singles).index(((e0,), ((plane,), ())))
+        double = _keys_of(doubles["chains"]).index(((e0, e), ((plane,), (), ())))
+    else:
+        plane = _plane(fade.model, 2, 0.0)
+        single = _keys_of(singles).index(((e,), ((plane,), ())))
+        double = _keys_of(doubles["chains"]).index(((f, e), ((), (), ())))
+    assert singles["exists"][single] == there
+    assert double in doubles["number"][doubles["single"] == single]
+    assert doubles["chains"]["exists"][double]
+
+
+def test_the_paths_over_three_edges_are_found_on_the_way_of_each_path_over_two(
+    tmp_path: Path,
+) -> None:
+    """In the w scene with the screen's top at 1/6 m, where the leg from the roof's far
+    edge F to the listener is cut by the top, the fade's path over the roof's two edges
+    and the top, (S, E0, F, E, L), is found on the way of each of the paths over two of
+    them (EdgeFade._triples): D(E0, F) with E on its last leg, D(F, E) with E0 on its
+    first and D(E0, E) with F on its middle leg. Every key is found once, and none has a
+    plane of an edge's faces next to that edge."""
+    top = 1.0 / 6.0
+    quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, top)
+    got = _pairs_captured(_rigid_room(tmp_path, "w", quads, SOURCE, LISTENER))
+    fade, doubles = got["fade"], got["doubles"]
+    triples = fade._triples(got["listener"], doubles, got["max_delay_s"])
+    e0, f, e = (_edge(fade.edges, x, z) for x, z in ((0.0, 0.0), (9.0, 0.0), (10.0, top)))
+    keys = _keys_of(triples["chains"])
+    assert len(set(keys)) == len(keys)
+    chain = keys.index(((e0, f, e), ((), (), (), ())))
+    over_two = _keys_of(doubles["chains"])
+    parents = {over_two[i] for i in triples["double"][triples["number"] == chain]}
+    none = ((), (), ())
+    assert parents == {((e0, f), none), ((f, e), none), ((e0, e), none)}
+    check = edge_paths.chain_keys(
+        fade.model, fade.edges, triples["chains"]["edges"], triples["chains"]["planes"]
+    )
+    assert (check["face_plane"] < 0).all() and check["ok"].all()
+
+
+def _free_field(fade: EdgeFade, length: np.ndarray) -> np.ndarray:
+    """(C, B) the free-field pressure over ``length`` (C,) of the fade's source in its
+    loudest direction, with the air: the first-order pattern's on its axis, or 1."""
+    d = fade.d
+    weights = np.ones(len(d.air))
+    if d.directivity is not None:
+        a = np.asarray(d.directivity.a)
+        weights = 1.0 / (a**2 + (1.0 - a) ** 2 / 3.0)
+    return np.sqrt(weights * np.exp(-np.outer(length, d.air)) / (4.0 * np.pi)) / length[:, None]
+
+
+def _carried(terms: dict, axes: tuple) -> np.ndarray:
+    """(C, B) the most each path over edges of ``terms`` carries in a band, the
+    magnitudes of all its waves (over ``axes``) and ways added."""
+    own, way = np.unique(terms["chain"], return_inverse=True)
+    each = np.abs(terms["waves"]).sum(axis=axes).max(axis=-1)
+    carried = np.zeros((len(own), each.shape[1]))
+    np.add.at(carried, way, each)
+    return carried
+
+
+def test_a_path_over_an_edge_in_the_plane_of_its_face_carries_more_than_the_free_field(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Two flat tops of one height in a row (2 and 3 m wide, 6 m apart) with the source
+    and the listener exactly in their plane: over the tops' edges the incident wave and
+    the reflection off the top are both on their boundaries, and the fade's paths over
+    one edge carry up to 1.08 times the free-field wave over their own length together,
+    under twice it. Each edge's factor in the bound (edge_fade._EDGE_BOUND) is 2, from
+    the four terms of the UTD coefficient that carry at most half the wave each; with 1,
+    the check of those paths against their bound fails."""
+    second = [[(x + 8.0, y, z) for x, y, z in quad] for quad in edge_diffraction.barrier_quads(3.0)]
+    quads = edge_diffraction.barrier_quads(2.0) + second
+    room = _rigid_room(tmp_path, "tops", quads, (-10.0, 0.0, 0.0), (15.0, 0.0, 0.0))
+    got = _pairs_captured(room)
+    fade, singles = got["fade"], got["singles"]
+    terms = singles["chains"]["terms"]
+    length = terms["distance"][np.unique(terms["chain"], return_index=True)[1]]
+    ratio = _carried(terms, (1,)) / _free_field(fade, length)
+    assert 1.05 < ratio.max() < 2.0, ratio.max()
+    terms = got["doubles"]["chains"]["terms"]
+    own, first = np.unique(terms["chain"], return_index=True)
+    ratio = _carried(terms, (1, 2)) / _free_field(fade, terms["distance"][first])
+    assert ratio.max() < 4.0, ratio.max()
+    monkeypatch.setattr(edge_fade, "_EDGE_BOUND", 1.0)
+    with pytest.raises(AssertionError, match="over 1 edges"):
+        fade._singles(got["listener"], got["paths"], got["max_delay_s"])
+
+
+def test_a_path_over_edges_is_evaluated_where_its_bound_reaches_the_floor(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The fade evaluates the paths over edges that are there and whose bound
+    (EdgeFade._bound: the free-field wave over their own length in the source's loudest
+    direction, with the air, times 2 for each edge) allows at least a quarter of the
+    floor in some band: the floor of the paths join keeps, here raised to 20 times the
+    direct sound in free field so that the longer paths are left out, in the w scene
+    with an absorbing roof and wall and the directive source. At the default floor none
+    is left out there."""
+    room = _absorbing_room(tmp_path, "second_order", 0.62, wall=True)
+    got = _pairs_captured(room)
+    for name in ("singles", "doubles"):
+        assert got[name]["chains"]["kept"].all()
+    monkeypatch.setattr(edge_fade, "MIN_RELATIVE_ENERGY", 20.0)
+    fade, listener, delay = got["fade"], got["listener"], got["max_delay_s"]
+    floor = 20.0 / (4.0 * np.pi * np.sum((listener - fade.d.source) ** 2))
+    singles = fade._singles(listener, got["paths"], delay)
+    doubles = fade._doubles(listener, got["paths"], delay, singles)
+    for n, chains in ((1, singles["chains"]), (2, doubles["chains"])):
+        if n == 1:
+            length = chains["r1"] + chains["r2"]
+        else:
+            geometry = chains["geometry"]
+            length = geometry["r0"] + geometry["r1"] + geometry["r2"]
+        bound = _free_field(fade, length) * 2.0**n
+        kept = (4.0 * bound**2).max(axis=1) >= floor
+        np.testing.assert_array_equal(chains["kept"], kept)
+        assert kept.any() and not kept.all()
+        assert length[kept].max() < length[~kept].min()
+        evaluated = np.unique(chains["terms"]["chain"])
+        np.testing.assert_array_equal(evaluated, np.flatnonzero(chains["exists"] & kept))
