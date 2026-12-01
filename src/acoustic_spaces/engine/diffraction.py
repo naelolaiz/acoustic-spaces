@@ -2191,7 +2191,8 @@ class EdgeDiffraction:
         out, for :meth:`_in_line`. Here: each wave's specular path, the ways with edges
         in a row (:meth:`_in_line`) and the side of a boundary exactly on it
         (:meth:`_own_paths`); :meth:`_term_core` gives the terms, given those and the
-        source's directivity and the air; then which terms count, and their pieces."""
+        source's directivity and the air; then which terms count (:meth:`_count`), and
+        their pieces."""
         edges = self.edges
         edge, kind = c["edge"], c["kind"]
         n = edges.wedge[edge]
@@ -2255,26 +2256,9 @@ class EdgeDiffraction:
         # term continues its geometric wave by c and is part of the diffracted wave by
         # s = sqrt(1 - c^2) (_continued, :mod:`~acoustic_spaces.engine.clusters`); in
         # the others all of it adds in pressure.
-        # Near an end that fades, each wave's term counts whether its path is found or not:
-        # it fades out past the end, and the end's own edge takes the path round it
-        # (end_fades), on the dark side where the path round the end is found and on the
-        # lit side where its reflection point leaves the face past the end, or lies on
-        # another face in the face's plane, or past another edge of the face: there the
-        # edge fade has the path, found or just missed, and leaves this edge's term of it
-        # to this one, which fades. Not a reflection off a face of a solid whose plane the
-        # source side or the listener side lies in or behind, within the tolerance, which
-        # has no path of its own in the early stage (it follows reflections off the planes
-        # an end lies in front of only) nor in the edge fade: in the plane the end is its
-        # own image, and the reflection runs along the incident wave's way (on a rigid
-        # wall's face the wave has twice the pressure, which the early stage leaves out).
-        # Counted, its term at the wall's end would take the incident wave off the paths a
-        # second time (with the listener on a wall 3 m past its end and the source 7 m
-        # before it, 10 um off its plane: 14 to 23 dB). Both sides alike, as the paths are
-        # the same either way, whichever end is in the plane (``cannot``, _term_core). (A
-        # screen's faces along a way through edges in a row are the incident wave's,
-        # _in_line.)
-        counted = (lit == (found >= 0)) | (near[:, None] & ~cannot)
-        counted[in_line] |= moved
+        counted = self._count(
+            (lit,), (found,), near=near, cannot=cannot, in_line=in_line, moved=moved
+        )
         energy = np.zeros((len(edge), self.wavenumber.shape[0]))
         pressure = (waves * counted[:, :, None, None]).sum(axis=1)
         energy[:, : self.coherent] = np.mean(np.abs(pressure[:, : self.coherent]) ** 2, axis=2)
@@ -2621,7 +2605,7 @@ class EdgeDiffraction:
         # The reflections off a face of a solid whose plane the source side or the
         # listener side lies in or behind, within the tolerance: near an end that fades
         # their terms do not count whether their paths are found or not, as the others'
-        # do (_single).
+        # do (_count).
         tol = _TOLERANCE * self.size
         solid = n < 2.0 - 1e-9
         rho_r = r2 * sin_beta
@@ -2651,6 +2635,60 @@ class EdgeDiffraction:
             "leg_cosines": leg_cosines,
         }
 
+    def _count(self, lit, found, near=None, cannot=None, in_line=None, moved=None, exact=None):
+        """Which waves' terms count, on paths over one edge or over two. ``lit`` and
+        ``found`` hold one array (C, 3) for each edge in turn, for its waves (the incident
+        wave, off face 0, off face n): whether each wave is lit, and the row of the wave's
+        path, or -1 where it was not found (over one edge its specular path,
+        :meth:`_specular`; over two the path over the other edge alone that its geometric
+        wave continues, :meth:`_alone`). At each edge a wave counts on the lit side of its
+        boundary where its path is there, and on the dark side where it is not.
+
+        Over one edge, returns (C, 3). Near an end that fades (``near``, C) every wave
+        counts, but for the reflections ``cannot`` (C, 3) (:meth:`_term_core`), which
+        count by the rule above only; and on the rows ``in_line`` of ways with edges in a
+        row (:meth:`_in_line`) the waves ``moved`` count too: those lit after the turns in
+        :meth:`_term_core` that were not on the lit side of their boundaries before.
+
+        Over two edges, returns (C, 3, 3): the term of wave i at the first edge and wave
+        j at the second counts where both waves do, but not where both are lit on the
+        paths ``exact`` (C,) (:meth:`_pair_waves`)."""
+        each = [wave == (row >= 0) for wave, row in zip(lit, found, strict=True)]
+        if len(each) == 1:
+            # Near an end that fades, each wave's term counts whether its path is found or
+            # not: it fades out past the end, and the end's own edge takes the path round it
+            # (end_fades), on the dark side where the path round the end is found and on the
+            # lit side where its reflection point leaves the face past the end, or lies on
+            # another face in the face's plane, or past another edge of the face: there the
+            # edge fade has the path, found or just missed, and leaves this edge's term of
+            # it to this one, which fades. Not a reflection off a face of a solid whose
+            # plane the source side or the listener side lies in or behind, within the
+            # tolerance, which has no path of its own in the early stage (it follows
+            # reflections off the planes an end lies in front of only) nor in the edge fade:
+            # in the plane the end is its own image, and the reflection runs along the
+            # incident wave's way (on a rigid wall's face the wave has twice the pressure,
+            # which the early stage leaves out). Counted, its term at the wall's end would
+            # take the incident wave off the paths a second time (with the listener on a
+            # wall 3 m past its end and the source 7 m before it, 10 um off its plane: 14 to
+            # 23 dB). Both sides alike, as the paths are the same either way, whichever end
+            # is in the plane (``cannot``, _term_core). (A screen's faces along a way
+            # through edges in a row are the incident wave's, _in_line.)
+            counted = each[0] | (near[:, None] & ~cannot)
+            counted[in_line] |= moved
+            return counted
+        counted = each[0][:, :, None] & each[1][:, None, :]
+        # Where the first edge's wave is lit, the path continues the path over the second
+        # edge alone, and its waves at the second edge are one with that path's; and
+        # likewise where the second edge's wave is lit. Where both are, both paths over
+        # one edge take their terms off the wave they pass on (the source's, also where
+        # something else hides the source from the listener), and this path gives back
+        # what they take twice. Not with the source exactly in the plane of a face of
+        # the first edge that the path leaves along, or the listener in that of a face
+        # of the second that it arrives along (whether or not the face reaches the other
+        # edge), the incident wave on its boundary there: the paths over one edge count
+        # once then (_in_front), and this one is left out.
+        return counted & ~(lit[0][:, :, None] & lit[1][:, None, :] & exact[:, None, None])
+
     def _double(
         self,
         listener,
@@ -2667,7 +2705,7 @@ class EdgeDiffraction:
         listener; :meth:`_pair_geometry` finds the paths over them and :meth:`_pair_waves`
         their waves, given the paths over one edge that each geometric wave continues
         (:meth:`_alone`) and the source's directivity and the air; then which terms
-        count, and their pieces."""
+        count (:meth:`_count`), and their pieces."""
         model, edges = self.model, self.edges
         tolerance = _TOLERANCE * self.size
         edge_s, side_s, _, rho_s, phi_s = self._source_side
@@ -2727,20 +2765,9 @@ class EdgeDiffraction:
         )
         paths = len(out_e1)
         waves = first[:, :, None] * second[:, None, :] * common[:, None, None]  # (C, 3, 3, B, M)
-        counted = (lit1 == (has1 >= 0))[:, :, None] & (lit2 == (has2 >= 0))[:, None, :]
-        # Where the first edge's wave is lit, the path continues the path over the second
-        # edge alone, and its waves at the second edge are one with that path's; and
-        # likewise where the second edge's wave is lit. Where both are, both paths over
-        # one edge take their terms off the wave they pass on (the source's, also where
-        # something else hides the source from the listener), and this path gives back
-        # what they take twice. Not with the source exactly in the plane of a face of
-        # the first edge that the path leaves along, or the listener in that of a face
-        # of the second that it arrives along (whether or not the face reaches the other
-        # edge), the incident wave on its boundary there: the paths over one edge count
-        # once then (_in_front), and this one is left out.
+        carried = self._count((lit1, lit2), (has1, has2), exact=exact)
         # In the coherent bands all the waves the path carries add in pressure, and add
         # to the paths over one edge in the impulse response.
-        carried = counted & ~(lit1[:, :, None] & lit2[:, None, :] & exact[:, None, None])
         pressure = np.zeros((paths, *self.wavenumber.shape), dtype=complex)
         np.add.at(pressure, ways, (waves * carried[..., None, None]).sum(axis=(1, 2)))
         energy = np.zeros((paths, self.wavenumber.shape[0]))
