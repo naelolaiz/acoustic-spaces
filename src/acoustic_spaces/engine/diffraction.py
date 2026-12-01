@@ -3325,10 +3325,12 @@ class EdgeDiffraction:
         self, e1, e2, source, listener, max_delay_s: float, planes=None
     ) -> dict | None:
         """The shortest paths from ``source`` over the edges ``e1`` and then ``e2`` (C,) to
-        ``listener`` (:func:`_shortest`): the edges' directions ``d1`` and ``d2``, where the
-        paths touch their lines (``t1`` and ``t2`` along them, at ``p1`` and ``p2``; within
-        the tolerance of an end, at the end; ``t_line1`` and ``t_line2`` before that), their
-        legs ``r0``, ``r1`` and ``r2``, the second edge's point round the first (``rho_21``,
+        ``listener`` (:func:`_shortest`; with ``edge_paths`` also
+        :func:`_shortest_by_bisection` where that finds none): the edges' directions ``d1``
+        and ``d2``, where the paths touch their lines (``t1`` and ``t2`` along them, at
+        ``p1`` and ``p2``; within the tolerance of an end, at the end; ``t_line1`` and
+        ``t_line2`` before that), their legs ``r0``, ``r1`` and ``r2``, the second edge's
+        point round the first (``rho_21``,
         ``phi_21``) and the first's round the second (``rho_12``, ``phi_12``), and ``ok``,
         whether each path is there by ``max_delay_s``: on each edge (with ``edge_paths``,
         or on its line past an end where paths over two edges fade, within the reach of
@@ -3373,6 +3375,21 @@ class EdgeDiffraction:
             d21 = _turned(model, d2, between, back=True)
             far = _mirrored(model, listener_side, between, back=True)
         t_line1, t_line2, ok = _shortest(edges.start[e1], d1, start2, d21, source_side, far)
+        if self.edge_paths:
+            # Newton's method can stop where the two lines meet, short of the shortest
+            # path, whose length has a kink there: the paths it does not find are sought
+            # again by bisection (_shortest_by_bisection).
+            again = np.flatnonzero(~ok)
+            if len(again):
+                count = len(e1)
+                t_a, t_b, found = _shortest_by_bisection(
+                    *(
+                        np.broadcast_to(value, (count, 3))[again]
+                        for value in (edges.start[e1], d1, start2, d21, source_side, far)
+                    )
+                )
+                rows = again[found]
+                t_line1[rows], t_line2[rows], ok[rows] = t_a[found], t_b[found], True
         # A path that touches the line of an edge within the tolerance of an end touches
         # the end, as a path over one edge does (_combos).
         t1 = np.where(np.abs(t_line1) <= tolerance, 0.0, t_line1)
@@ -4366,6 +4383,59 @@ def _shortest(a, d1, b, d2, source, listener, iterations: int = 50):
         if np.all(np.maximum(np.abs(g1), np.abs(g2)) < 1e-12):
             break
     u, v, w = legs(t1, t2)
+    r0, r1, r2 = (np.maximum(np.linalg.norm(x, axis=1), 1e-300) for x in (u, v, w))
+    g1 = np.einsum("ij,ij->i", d1, u) / r0 - np.einsum("ij,ij->i", d1, v) / r1
+    g2 = np.einsum("ij,ij->i", d2, v) / r1 - np.einsum("ij,ij->i", d2, w) / r2
+    return t1, t2, np.maximum(np.abs(g1), np.abs(g2)) < 1e-8
+
+
+def _shortest_by_bisection(a, d1, b, d2, source, listener):
+    """:func:`_shortest` by bisection, for where Newton's method stops at the point
+    where the lines meet (the length has a kink there): from each point of the first
+    line the shortest path over the second line to ``listener`` is straight once
+    unfolded about that line, and the whole length is convex along the first line, so
+    the point where its slope there changes sign is bisected for (from an interval
+    round the point nearest the middle of ``source`` and ``listener``, widened until
+    the slope changes sign in it), and the second line is touched where the unfolded
+    path crosses it. Whether each was found is judged as there."""
+
+    def over_second(t1):
+        p1 = a + t1[:, None] * d1
+        along = np.einsum("ij,ij->i", p1 - b, d2)
+        out = p1 - b - along[:, None] * d2
+        off = np.linalg.norm(out, axis=1)
+        out /= np.maximum(off, 1e-300)[:, None]
+        rest = np.maximum(np.hypot(far_along - along, off + far_off), 1e-300)
+        u = p1 - source
+        slope = np.einsum("ij,ij->i", d1, u) / np.maximum(np.linalg.norm(u, axis=1), 1e-300)
+        slope += (
+            (off + far_off) * np.einsum("ij,ij->i", d1, out) - (far_along - along) * cross
+        ) / rest
+        t2 = along + (far_along - along) * off / np.maximum(off + far_off, 1e-300)
+        return slope, t2
+
+    far_along = np.einsum("ij,ij->i", listener - b, d2)
+    far_off = np.linalg.norm(listener - b - far_along[:, None] * d2, axis=1)
+    cross = np.einsum("ij,ij->i", d1, d2)
+    middle = np.einsum("ij,ij->i", 0.5 * (source + listener) - a, d1)
+    low, high = middle - 1.0, middle + 1.0
+    for _ in range(100):
+        down, up = over_second(low)[0] >= 0.0, over_second(high)[0] <= 0.0
+        if not (down.any() or up.any()):
+            break
+        width = high - low
+        low, high = np.where(down, low - width, low), np.where(up, high + width, high)
+    for _ in range(200):
+        mid = 0.5 * (low + high)
+        if np.all((mid == low) | (mid == high)):
+            break
+        rising = over_second(mid)[0] >= 0.0
+        low, high = np.where(rising, low, mid), np.where(rising, mid, high)
+    t1 = 0.5 * (low + high)
+    t2 = over_second(t1)[1]
+    u = a + t1[:, None] * d1 - source
+    v = b + t2[:, None] * d2 - (a + t1[:, None] * d1)
+    w = listener - (b + t2[:, None] * d2)
     r0, r1, r2 = (np.maximum(np.linalg.norm(x, axis=1), 1e-300) for x in (u, v, w))
     g1 = np.einsum("ij,ij->i", d1, u) / r0 - np.einsum("ij,ij->i", d1, v) / r1
     g2 = np.einsum("ij,ij->i", d2, v) / r1 - np.einsum("ij,ij->i", d2, w) / r2
