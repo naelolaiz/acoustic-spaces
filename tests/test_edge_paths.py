@@ -363,10 +363,10 @@ def _absorbing_room(
 def _captured(room: Room) -> dict:
     """What the simulation of ``room`` (one source, one listener) has as the edge fade's
     terms are asked for: the fade (``fade``), the specular paths (``paths``), the fade's
-    paths over one edge (``singles``, EdgeFade._singles) at the listener
-    (``listener``), the rows of the edge diffraction's paths over one edge that
-    EdgeDiffraction._combos keeps (``combos``) and what EdgeDiffraction._single gives
-    for them (``single``)."""
+    paths over one edge (``singles``, EdgeFade._singles with all, the edge diffraction's
+    too) at the listener (``listener``), the rows of the edge diffraction's paths over
+    one edge that EdgeDiffraction._combos keeps (``combos``) and what
+    EdgeDiffraction._single gives for them (``single``)."""
     got: dict = {}
     in_front, single, terms = EdgeDiffraction._in_front, EdgeDiffraction._single, EdgeFade.terms
 
@@ -380,7 +380,7 @@ def _captured(room: Room) -> dict:
 
     def keep_singles(self, listener, paths, max_delay_s, bent=None):
         got.update(fade=self, paths=paths, listener=np.asarray(listener, dtype=float))
-        got["singles"] = self._singles(got["listener"], paths, max_delay_s)
+        got["singles"] = self._singles(got["listener"], paths, max_delay_s, all=True)
         return terms(self, listener, paths, max_delay_s, bent)
 
     with pytest.MonkeyPatch.context() as patch:
@@ -593,9 +593,10 @@ def _pairs_captured(room: Room) -> dict:
     terms are asked for: the fade (``fade``), the specular paths (``paths``), the
     candidate specular paths (``candidates``, EdgeFade._paths), the fade's paths over one
     edge (``singles``, EdgeFade._singles) and over two (``doubles``, EdgeFade._doubles),
-    the listener and the longest delay they are found for (``listener``,
-    ``max_delay_s``), and what EdgeDiffraction._pair_waves gives for the edge
-    diffraction's own paths over two edges (``ed``, in EdgeDiffraction._double)."""
+    each with all (the edge diffraction's too), the listener and the longest delay they
+    are found for (``listener``, ``max_delay_s``), and what EdgeDiffraction._pair_waves
+    gives for the edge diffraction's own paths over two edges (``ed``, in
+    EdgeDiffraction._double)."""
     got: dict = {"ed": []}
     pair_waves, double = EdgeDiffraction._pair_waves, EdgeDiffraction._double
     terms = EdgeFade.terms
@@ -618,8 +619,8 @@ def _pairs_captured(room: Room) -> dict:
         at = np.asarray(listener, dtype=float)
         got.update(fade=self, paths=paths, candidates=self._paths(at, paths, max_delay_s))
         got.update(listener=at, max_delay_s=max_delay_s)
-        got["singles"] = self._singles(at, paths, max_delay_s)
-        got["doubles"] = self._doubles(at, paths, max_delay_s, got["singles"])
+        got["singles"] = self._singles(at, paths, max_delay_s, all=True)
+        got["doubles"] = self._doubles(at, paths, max_delay_s, got["singles"], all=True)
         return terms(self, listener, paths, max_delay_s, bent)
 
     with pytest.MonkeyPatch.context() as patch:
@@ -1154,7 +1155,7 @@ def test_a_path_over_an_edge_in_the_plane_of_its_face_carries_more_than_the_free
     assert ratio.max() < 4.0, ratio.max()
     monkeypatch.setattr(edge_fade, "_EDGE_BOUND", 1.0)
     with pytest.raises(AssertionError, match="over 1 edges"):
-        fade._singles(got["listener"], got["paths"], got["max_delay_s"])
+        fade._singles(got["listener"], got["paths"], got["max_delay_s"], all=True)
 
 
 def test_a_path_over_edges_is_evaluated_where_its_bound_reaches_the_floor(
@@ -1174,8 +1175,8 @@ def test_a_path_over_edges_is_evaluated_where_its_bound_reaches_the_floor(
     monkeypatch.setattr(edge_fade, "MIN_RELATIVE_ENERGY", 20.0)
     fade, listener, delay = got["fade"], got["listener"], got["max_delay_s"]
     floor = 20.0 / (4.0 * np.pi * np.sum((listener - fade.d.source) ** 2))
-    singles = fade._singles(listener, got["paths"], delay)
-    doubles = fade._doubles(listener, got["paths"], delay, singles)
+    singles = fade._singles(listener, got["paths"], delay, all=True)
+    doubles = fade._doubles(listener, got["paths"], delay, singles, all=True)
     for n, chains in ((1, singles["chains"]), (2, doubles["chains"])):
         if n == 1:
             length = chains["r1"] + chains["r2"]
@@ -1243,10 +1244,11 @@ def _pieces_captured(room: Room) -> dict:
     and its clusters (``ledger``); what EdgeDiffraction._chain_pieces was given in its
     _single and _double (``given``: "single", "double"); the fade (``fade``), the
     specular paths (``paths``), the listener (``listener``), the fade's paths over one
-    edge and over two (``singles``, ``doubles``) and the clusters EdgeFade._own_pieces
-    put their pieces in (``clusters``); and each Clusters.add of the edge diffraction's
-    _single and _double and of _own_pieces (``adds``: "single", "double", "fade"), in
-    turn: the clusters, rows, waves, pressure and distance."""
+    edge and over two (``singles``, ``doubles``, with all: the edge diffraction's too)
+    and the clusters EdgeFade._own_pieces put their pieces in (``clusters``); and each
+    Clusters.add of the edge diffraction's _single and _double and of _own_pieces
+    (``adds``: "single", "double", "fade"), in turn: the clusters, rows, waves, pressure
+    and distance."""
     got: dict = {"adds": defaultdict(list), "given": {}}
     within: list = []
     add, chain_pieces = Clusters.add, EdgeDiffraction._chain_pieces
@@ -1283,8 +1285,8 @@ def _pieces_captured(room: Room) -> dict:
     def keep_chains(self, listener, paths, max_delay_s, bent=None):
         at = np.asarray(listener, dtype=float)
         got.update(fade=self, paths=paths, listener=at)
-        got["singles"] = self._singles(at, paths, max_delay_s)
-        got["doubles"] = self._doubles(at, paths, max_delay_s, got["singles"])
+        got["singles"] = self._singles(at, paths, max_delay_s, all=True)
+        got["doubles"] = self._doubles(at, paths, max_delay_s, got["singles"], all=True)
         got["clusters"] = self.d.clusters(at, paths)
         self._own_pieces(got["clusters"], at, paths, got["singles"], got["doubles"])
         return terms(self, listener, paths, max_delay_s, bent)
@@ -2362,6 +2364,124 @@ def test_with_edge_paths_the_fade_takes_no_path_of_the_edge_diffraction_s(
     fade, listener, paths, max_delay_s, _ = fades[-1]
     with pytest.raises(ValueError, match="edge_paths"):
         terms(fade, listener, paths, max_delay_s, paths)
+
+
+def _same(ours, theirs, name: str = "") -> None:
+    """Assert that ``ours`` and ``theirs`` (arrays, or dicts, lists and tuples of them)
+    are equal bit for bit (NaN equal to NaN)."""
+    if isinstance(ours, dict):
+        assert ours.keys() == theirs.keys(), name
+        for key in ours:
+            _same(ours[key], theirs[key], f"{name}/{key}")
+    elif isinstance(ours, (list, tuple)):
+        assert len(ours) == len(theirs), name
+        for i, (a, b) in enumerate(zip(ours, theirs, strict=True)):
+            _same(a, b, f"{name}/{i}")
+    elif isinstance(ours, np.ndarray):
+        np.testing.assert_array_equal(ours, theirs, err_msg=name)
+    else:
+        assert ours == theirs, name
+
+
+def test_with_edge_paths_the_fade_evaluates_only_the_paths_over_edges_the_edge_diffraction_does_not(
+    tmp_path: Path,
+) -> None:
+    """The w scene with an absorbing roof and wall, the directive source, the screen's top
+    at 0.62 m (second_order, pressure up to 500 Hz), with the switch on
+    (EarlyStage._edge_paths). The fade's paths over one edge and over two are all there,
+    and kept, as with ``all`` (EdgeFade._singles, EdgeFade._doubles); but it evaluates
+    none the edge diffraction evaluates: over one edge those of its kinds and in its
+    record (EdgeFade._theirs), over two those in its record (EdgeDiffraction.chains'
+    "double"), whose terms are the edge diffraction's own. The others have their terms
+    bit for bit as with ``all``, and the rows and pieces the fade gives
+    (EdgeFade._single_rows, EdgeFade._double_rows) are the same bit for bit."""
+    room = _absorbing_room(tmp_path, "second_order", 0.62, wall=True)
+    room.scene.simulation.early._edge_paths = True
+    got: dict = {}
+    singles_of, doubles_of = EdgeFade._singles, EdgeFade._doubles
+
+    def keep_singles(self, listener, paths, max_delay_s, all=False):
+        got.update(fade=self, listener=listener, paths=paths)
+        got["singles"] = singles_of(self, listener, paths, max_delay_s)
+        got["every single"] = singles_of(self, listener, paths, max_delay_s, all=True)
+        return got["singles"]
+
+    def keep_doubles(self, listener, paths, max_delay_s, singles=None, all=False):
+        got["doubles"] = doubles_of(self, listener, paths, max_delay_s, singles)
+        got["every double"] = doubles_of(self, listener, paths, max_delay_s, singles, all=True)
+        return got["doubles"]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(EdgeFade, "_singles", keep_singles)
+        patch.setattr(EdgeFade, "_doubles", keep_doubles)
+        early_paths(room, threads=1)
+    fade, listener, paths = got["fade"], got["listener"], got["paths"]
+    for name in ("single", "double"):
+        ours, every = got[f"{name}s"]["chains"], got[f"every {name}"]["chains"]
+        for key in ("exists", "kept"):
+            np.testing.assert_array_equal(ours[key], every[key])
+        chain = every["terms"]["chain"]
+        keys = {key: value[chain] for key, value in every["key"].items()}
+        if name == "single":
+            theirs = fade._theirs(every["planes"][chain], keys)
+        else:
+            theirs = fade._recorded("double", keys)
+        assert theirs.sum() >= 5 and (~theirs).sum() >= 5, (name, theirs.sum(), len(theirs))
+        for key, value in every["terms"].items():
+            if key == "ways" or key.startswith("out_"):
+                continue  # numbered within each block of paths evaluated, or per path there
+            axis = 1 if key == "leg_cosines" else 0
+            np.testing.assert_array_equal(
+                ours["terms"][key], np.compress(~theirs, value, axis=axis), err_msg=key
+            )
+    _same(
+        fade._single_rows(listener, paths, got["singles"]),
+        fade._single_rows(listener, paths, got["every single"]),
+    )
+    _same(
+        fade._double_rows(listener, got["doubles"]),
+        fade._double_rows(listener, got["every double"]),
+    )
+
+
+def test_with_edge_paths_the_candidate_paths_at_a_listener_are_made_once(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """In the w scene with an absorbing roof and wall (second_order), with the switch on
+    (EarlyStage._edge_paths), the candidate specular paths at the listener are made once
+    for each order and each set of specular paths they are asked about: for the paths the
+    edge diffraction returns, those found (EdgeFade._found) and those not found, whatever
+    stops them (EdgeFade._missed without explained), once for the fade's paths over one
+    edge and over two (EdgeFade._paths) and the model class of their waves
+    (EdgeFade.in_class). The fade keeps none of them once its terms are made."""
+    asked, fades = [], []
+    found, missed, chain_terms = EdgeFade._found, EdgeFade._missed, EdgeFade._chain_terms
+
+    def keep_found(self, paths, k):
+        asked.append(("found", id(paths), k))
+        return found(self, paths, k)
+
+    def keep_missed(self, seqs, listener, paths, max_delay_s, explained=True):
+        if not explained:
+            asked.append(("missed", id(paths), seqs.shape[1]))
+        return missed(self, seqs, listener, paths, max_delay_s, explained)
+
+    def keep_terms(self, listener, paths, max_delay_s):
+        fades.append((self, id(paths)))
+        return chain_terms(self, listener, paths, max_delay_s)
+
+    monkeypatch.setattr(EdgeFade, "_found", keep_found)
+    monkeypatch.setattr(EdgeFade, "_missed", keep_missed)
+    monkeypatch.setattr(EdgeFade, "_chain_terms", keep_terms)
+    room = _absorbing_room(tmp_path, "second_order", 0.62, wall=True)
+    room.scene.simulation.early._edge_paths = True
+    early_paths(room, threads=1)
+    ((fade, returned),) = fades
+    assert len(asked) == len(set(asked)), asked
+    for name in ("found", "missed"):
+        orders = sorted(k for what, at, k in asked if what == name and at == returned)
+        assert orders == sorted(fade.candidates), (name, orders)
+    assert fade._listener_paths is None
 
 
 def test_with_edge_paths_a_path_over_two_edges_whose_lines_meet_is_found_by_the_corner() -> None:

@@ -267,9 +267,9 @@ class EdgeFade:
         self._sheet: np.ndarray | None = None  # the faces' sheets, once needed (_by_image)
         self._pages: Pages | None = None  # the pieces' pressure, while terms runs
         self._legs: tuple | None = None  # the faces in legs' way, once needed (_leg_faces)
-        # The candidate paths in_class found missed, for the paths and listener it was
-        # last asked at: (paths, listener, max_delay_s, {order: (images, planes)}).
-        self._class_paths: tuple | None = None
+        # The candidate paths at the listener, with the paths and delay, last asked about
+        # (_candidates_at).
+        self._listener_paths: dict | None = None
         if self.edge_paths:
             diffraction.edge_fade = self
 
@@ -1076,19 +1076,56 @@ class EdgeFade:
                 f"times its bound in band {worst[1]} of {bands}"
             )
 
+    def _candidates_at(self, listener, paths: EarlyReflections, max_delay_s) -> dict:
+        """What :meth:`_paths`, :meth:`_all_missed` and :meth:`_missed_images` keep of
+        the candidate specular paths at ``listener``, with ``paths`` found there, up to
+        ``max_delay_s``: ``paths``, ``listener``, ``max_delay_s``, and ``missed`` and
+        ``images`` by order, and ``groups`` once made. Kept for the listener, paths and
+        delay last asked about only."""
+        kept = self._listener_paths
+        if (
+            kept is None
+            or kept["paths"] is not paths
+            or not np.array_equal(kept["listener"], listener)
+            or kept["max_delay_s"] != max_delay_s
+        ):
+            kept = {
+                "paths": paths,
+                "listener": np.array(listener, dtype=float),
+                "max_delay_s": max_delay_s,
+                "missed": {},
+                "images": {},
+            }
+            self._listener_paths = kept
+        return kept
+
+    def _all_missed(self, listener, paths: EarlyReflections, max_delay_s, k: int) -> dict | None:
+        """The candidate specular paths of order ``k`` at ``listener`` not found in
+        ``paths`` that can be by ``max_delay_s``, whatever stops them (:meth:`_missed`
+        without ``explained``), or None; made once for the listener, paths and delay last
+        asked about (:meth:`_candidates_at`)."""
+        missed = self._candidates_at(listener, paths, max_delay_s)["missed"]
+        if k not in missed:
+            missed[k] = None
+            if k in self.candidates:
+                missed[k] = self._missed(self.candidates[k], listener, paths, max_delay_s, False)
+        return missed[k]
+
     def _paths(self, listener, paths: EarlyReflections, max_delay_s) -> list[tuple[int, dict]]:
         """Every candidate specular path at ``listener``: those found in ``paths``
         (:meth:`_found`) and the others that can be by ``max_delay_s``, whatever stops
-        them (:meth:`_missed` without ``explained``); as (order, paths) for each order
-        with some, the found ones of each order first."""
-        top = self._highest(paths)
-        groups = []
-        for k in range(top + 1):
-            groups.append((k, self._found(paths, k)))
-            if k in self.candidates:
-                missed = self._missed(self.candidates[k], listener, paths, max_delay_s, False)
-                groups.append((k, missed))
-        return [(k, go) for k, go in groups if go is not None]
+        them (:meth:`_all_missed`); as (order, paths) for each order with some, the found
+        ones of each order first. Made once for the listener, paths and delay last asked
+        about (:meth:`_candidates_at`)."""
+        kept = self._candidates_at(listener, paths, max_delay_s)
+        if "groups" not in kept:
+            top = self._highest(paths)
+            groups = []
+            for k in range(top + 1):
+                groups.append((k, self._found(paths, k)))
+                groups.append((k, self._all_missed(listener, paths, max_delay_s, k)))
+            kept["groups"] = [(k, go) for k, go in groups if go is not None]
+        return kept["groups"]
 
     def in_class(self, listener, paths: EarlyReflections, max_delay_s, sequences, found):
         """(...) whether the specular paths off ``sequences`` (..., w: the planes each
@@ -1135,23 +1172,12 @@ class EdgeFade:
     def _missed_images(self, listener, paths: EarlyReflections, max_delay_s, k: int):
         """The images of the source (n, 3) and the geometric planes, rising (n, k), of the
         candidate specular paths of order ``k`` at ``listener`` not found in ``paths``
-        that the early stage would follow by ``max_delay_s`` (:meth:`_missed` without
-        ``explained``); kept for the paths, listener and delay last asked about."""
-        cached = self._class_paths
-        if (
-            cached is None
-            or cached[0] is not paths
-            or not np.array_equal(cached[1], listener)
-            or cached[2] != max_delay_s
-        ):
-            cached = (paths, np.array(listener, dtype=float), max_delay_s, {})
-            self._class_paths = cached
-        known = cached[3]
+        that the early stage would follow by ``max_delay_s`` (:meth:`_all_missed`); made
+        once for the listener, paths and delay last asked about (:meth:`_candidates_at`)."""
+        known = self._candidates_at(listener, paths, max_delay_s)["images"]
         if k not in known:
             images, planes = np.zeros((0, 3)), np.zeros((0, k), dtype=np.int64)
-            missed = None
-            if k in self.candidates:
-                missed = self._missed(self.candidates[k], listener, paths, max_delay_s, False)
+            missed = self._all_missed(listener, paths, max_delay_s, k)
             if missed is not None:
                 images = np.broadcast_to(self.d.source, (len(missed["planes"]), 3))
                 for j in range(k):
@@ -1160,7 +1186,9 @@ class EdgeFade:
             known[k] = (images, planes)
         return known[k]
 
-    def _singles(self, listener, paths: EarlyReflections, max_delay_s) -> dict | None:
+    def _singles(
+        self, listener, paths: EarlyReflections, max_delay_s, all: bool = False
+    ) -> dict | None:
         """The paths over one edge at the events of every candidate specular path at
         ``listener`` (:meth:`_paths`), each in its own geometry; None where there are
         none.
@@ -1204,7 +1232,9 @@ class EdgeFade:
         them); the chain is then that one, with its ``planes``, points and faces.
         ``orders`` holds those other ways (``chain``, ``planes``) of the keys that are
         not there in any. Those that are there and kept have their ``terms``
-        (:meth:`_single_terms`), with ``chain``, the index of each among ``chains``."""
+        (:meth:`_single_terms`), with ``chain``, the index of each among ``chains``: but
+        for those the edge diffraction evaluates (:meth:`_theirs`), whose terms are its
+        own; with ``all`` those too, to compare them with the edge diffraction's."""
         d, edges = self.d, self.edges
         groups = self._paths(listener, paths, max_delay_s)
         if not groups:
@@ -1261,6 +1291,9 @@ class EdgeFade:
         length = chains["r1"] + chains["r2"]
         chains["kept"] = self._kept(length, 1, self._floor(listener), chains["r1"])
         there = np.flatnonzero(chains["exists"] & chains["kept"])
+        if not all:
+            own = {name: keys[name][first[there]] for name in ("edges", "planes", "tau")}
+            there = there[~self._theirs(chains["planes"][there], own)]
         terms = [
             self._single_terms(
                 listener, paths, _subset(chains, there[begin : begin + _CHUNK]), max_delay_s
@@ -1534,7 +1567,12 @@ class EdgeFade:
         return np.where(front, out, -1)
 
     def _doubles(
-        self, listener, paths: EarlyReflections, max_delay_s, singles: dict | None = None
+        self,
+        listener,
+        paths: EarlyReflections,
+        max_delay_s,
+        singles: dict | None = None,
+        all: bool = False,
     ) -> dict | None:
         """The paths over two edges at the events of every candidate specular path at
         ``listener`` (:meth:`_paths`) and on the legs of every path over one edge of
@@ -1560,7 +1598,9 @@ class EdgeFade:
         (:meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._pair_geometry`),
         and those that are there and whose bound reaches the floor (:meth:`_kept`) have
         their terms (:meth:`_double_terms`), with ``singles`` for the paths over one edge
-        alone that their geometric waves continue.
+        alone that their geometric waves continue: but for those in the edge
+        diffraction's record (EdgeDiffraction.chains' "double"), whose terms are its own;
+        with ``all`` those too, to compare them with the edge diffraction's.
 
         Returns, for each pair with a key: ``path`` (the candidate path, numbered as
         :meth:`_table` numbers them; for a pair on the way of a path over one edge, the
@@ -1644,6 +1684,9 @@ class EdgeFade:
         length = geometry["r0"] + geometry["r1"] + geometry["r2"]
         chains["kept"] = self._kept(length, 2, self._floor(listener), geometry["r0"])
         there = np.flatnonzero(chains["exists"] & chains["kept"])
+        if not all:
+            own = {name: value[there] for name, value in chains["key"].items()}
+            there = there[~self._recorded("double", own)]
         terms = []
         for begin in range(0, len(there), _CHUNK):
             rows = there[begin : begin + _CHUNK]
@@ -2285,19 +2328,21 @@ class EdgeFade:
         in their own geometry (:meth:`_singles`, :meth:`_doubles`; over three edges none
         yet) that the edge diffraction leaves to this, those it did not evaluate (its
         record, EdgeDiffraction.chains) and, over one edge, not of its kinds
-        (:meth:`covered`), which it alone evaluates. Each such path with a term that
-        counts is one row (:meth:`_single_rows`, :meth:`_double_rows`). Returns, for
-        :meth:`join`, ``listener``, ``floor`` (:meth:`_floor`) and ``count``, and with
-        rows, for each its first edge ``edge``, its number of reflections ``order``, its
-        own length ``distance``, ``energy`` (n, bands: in the bands that add in pressure;
-        the others come from its pieces) and, with such bands, ``spectrum``, as
-        EarlyReflections has them; its own ``points``, ``faces`` and ``cosines`` (lists);
-        and ``pieces``, each the ``rows`` of a block of them and the rest of what
-        EdgeDiffraction._chain_pieces takes for them (``chain_pieces``)."""
+        (:meth:`covered`), which it alone evaluates; only those are evaluated here. Each
+        such path with a term that counts is one row (:meth:`_single_rows`,
+        :meth:`_double_rows`). Returns, for :meth:`join`, ``listener``, ``floor``
+        (:meth:`_floor`) and ``count``, and with rows, for each its first edge ``edge``,
+        its number of reflections ``order``, its own length ``distance``, ``energy`` (n,
+        bands: in the bands that add in pressure; the others come from its pieces) and,
+        with such bands, ``spectrum``, as EarlyReflections has them; its own ``points``,
+        ``faces`` and ``cosines`` (lists); and ``pieces``, each the ``rows`` of a block of
+        them and the rest of what EdgeDiffraction._chain_pieces takes for them
+        (``chain_pieces``)."""
         floor = self._floor(listener)
         out = {"listener": listener, "floor": floor, "count": 0}
         singles = self._singles(listener, paths, max_delay_s)
         doubles = self._doubles(listener, paths, max_delay_s, singles)
+        self._listener_paths = None  # the candidate paths here are not asked for again
         parts = [self._single_rows(listener, paths, singles), self._double_rows(listener, doubles)]
         parts = [part for part in parts if part is not None]
         if not parts:
@@ -2328,6 +2373,14 @@ class EdgeFade:
         asked = dict(keys, ok=np.ones(count, dtype=bool))
         return edge_paths.find(asked, record["key"]) >= 0
 
+    def _theirs(self, planes: np.ndarray, keys: dict) -> np.ndarray:
+        """(N,) whether the edge diffraction evaluates each path over one edge off
+        ``planes`` (N, 2, m: those before the edge and those after it, as
+        :meth:`_singles` has them) with ``keys`` (its edges, planes and tau): those of
+        its kinds (:meth:`covered`), and those in its record (:meth:`_recorded`)."""
+        sides = np.sum(planes >= 0, axis=2)
+        return self.covered(sides[:, 0], sides[:, 1]) | self._recorded("single", keys)
+
     def _rows_of(self, pressure, distance) -> tuple[np.ndarray, np.ndarray | None]:
         """The ``energy`` (n, bands; in the bands that add in pressure) and ``spectrum``
         of paths over edges with the ``pressure`` (n, B, M), ``distance`` (n,) long, as
@@ -2340,11 +2393,11 @@ class EdgeFade:
     def _single_rows(self, listener, paths: EarlyReflections, singles: dict | None) -> dict | None:
         """The rows of :meth:`_chain_terms` of the paths over one edge ``singles`` (from
         :meth:`_singles`; ``paths`` are the specular paths at ``listener`` their waves'
-        paths were found among): those with terms, not of the edge diffraction's kinds
-        (:meth:`covered`) nor in its record, with a term that counts; None where none is
-        left. A row's pressure is the sum of its path's terms that count; its points are
-        the source, the points it reflects at before the edge, its point on the edge,
-        those after it and the listener; its pieces are its terms' (one block)."""
+        paths were found among): those with terms that the edge diffraction does not
+        evaluate (:meth:`_theirs`), with a term that counts; None where none is left. A
+        row's pressure is the sum of its path's terms that count; its points are the
+        source, the points it reflects at before the edge, its point on the edge, those
+        after it and the listener; its pieces are its terms' (one block)."""
         if singles is None:
             return None
         d, chains = self.d, singles["chains"]
@@ -2354,7 +2407,7 @@ class EdgeFade:
             return None
         sides = np.sum(chains["planes"][at] >= 0, axis=2)  # (T, 2)
         keys = {name: value[at] for name, value in chains["key"].items()}
-        mine = ~self.covered(sides[:, 0], sides[:, 1]) & ~self._recorded("single", keys)
+        mine = ~self._theirs(chains["planes"][at], keys)
         sel = np.flatnonzero(mine & terms["counted"].any(axis=1))
         if not len(sel):
             return None
