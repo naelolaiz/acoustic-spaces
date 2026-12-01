@@ -1747,7 +1747,7 @@ class EdgeDiffraction:
         share its edge gives (a path near an end of its edge that fades, or past it).
         One row carries the wave, as its term on the dark side, where the term and the
         wave are one, and the rest of the wave where its share is not all of it
-        (:meth:`_single`). It is one that touches its edge; which of several such
+        (:meth:`_term_core`). It is one that touches its edge; which of several such
         rows it is changes nothing, and it is the one with the lowest index. A way
         that touches none of the edges it passes (it passes beside the ends of all of
         them) is left as it is: something else hides its path, whose edges stand for
@@ -1960,7 +1960,7 @@ class EdgeDiffraction:
         # A path that touches the line of its edge within the tolerance of an end
         # touches the end: which side of it the rounding leaves it on decides nothing.
         # The share of the path its edge gives there takes where it touches the line
-        # (_single).
+        # (_term_core).
         length = edges.length[edge]
         t_line = t_k
         t_k = np.where(np.abs(t_k) <= tolerance, 0.0, t_k)
@@ -2079,18 +2079,14 @@ class EdgeDiffraction:
         """The paths over one edge: each wave's terms and their energy in the bands where
         the terms add in pressure; in the others, their pieces go to ``clusters`` (if
         any), as rows from ``start``. ``left_out`` are the paths :meth:`_in_front` left
-        out, for :meth:`_in_line`."""
-        model, edges = self.model, self.edges
+        out, for :meth:`_in_line`. Here: each wave's specular path, the ways with edges
+        in a row (:meth:`_in_line`) and the side of a boundary exactly on it
+        (:meth:`_own_paths`); :meth:`_term_core` gives the terms, given those and the
+        source's directivity and the air; then which terms count, and their pieces."""
+        edges = self.edges
         edge, kind = c["edge"], c["kind"]
-        r1, r2 = c["r1"], c["r2"]
         n = edges.wedge[edge]
-        k = self.wavenumber[None, :, :]  # (1, B, M)
-        distance = r1 + r2
 
-        # The pressure of each term: the wedge coefficient, spreading, air, the
-        # source's directivity and the reflections on the way.
-        sin_beta = np.clip(c["rho_s"] / r1, 1e-12, 1.0)
-        length_param = r1 * r2 / distance * sin_beta**2
         # Which side of each wave's boundary the listener is on, and that wave's
         # specular path, if it was found. A term counts on the lit side of its boundary
         # when the path is there, and on the dark side when it is not; where the two
@@ -2101,26 +2097,223 @@ class EdgeDiffraction:
         # an edge just cuts it off: past the lower edge of a free-standing screen, with
         # the direct sound found over its top, the incident wave's term at that edge.
         found, images, orders, front, sequences = self._specular(listener, paths, c)
-        phi_r = c["phi_r"]
-        angle = boundary_angles(n, phi_r, c["phi_s"])
-        # The paths near an end of their edge that fades (their shares are below).
-        t_k, length = c["t_k"], edges.length[edge]
-        fades = self.fades[edge]
-        near, reach = near_fading_end(fades, t_k, length, r1, r2, sin_beta, self.k_min)
+        angle = boundary_angles(n, c["phi_r"], c["phi_s"])
         # Edges in a row on one straight way that is not found: all but one count on the
         # lit side of its boundary (_in_line), the incident wave's way mirrored in it
-        # there, and that one carries the wave. The way turns by half the mirror at
-        # each end, the listener side one way and the source side the other: the
-        # incident wave's terms take the angle between the two sides only, and the
-        # reflections' terms, which take the sum of their angles, stay where they are,
-        # as they do with the source and the listener swapped (moving the listener
-        # side alone also turned a face's reflection across its boundary where the
-        # source side lies in that face's plane, and not where the listener side does).
-        phi_s = c["phi_s"]
+        # there (_term_core), and that one carries the wave.
         in_line, carrier, on_ways = self._in_line(
             c, found[:, 0] < 0, angle[:, 0], images[:, 0], orders[:, 0], left_out
         )
         was_lit = angle[in_line] > _ON_BOUNDARY
+
+        def tie_break(angle):
+            # Exactly on its boundary a wave is lit where its specular path was found. On
+            # the dark side of the incident wave's boundary (as the turns in _term_core
+            # leave it), _own_paths first drops that path where it is not the term's own.
+            self._own_paths(listener, c, found, angle[:, 0] < -_ON_BOUNDARY)
+            return found >= 0
+
+        def radiated(first, r1, distance):
+            # The source's directivity towards the path's first point (a coherent array
+            # near the edge: its sound where it meets the edge), and the air on the whole
+            # way.
+            departure = first - self.source
+            departure /= np.maximum(np.linalg.norm(departure, axis=1), 1e-300)[:, None]
+            weight = source_weights(
+                self.directivity, self.orientation, departure, len(self.air), distances=r1
+            )  # (C, B)
+            return np.sqrt(weight * np.exp(-np.outer(distance, self.air)) / (4.0 * np.pi))
+
+        term = self._term_core(
+            edge,
+            c["t_k"],
+            c["source_side"],
+            c["listener_side"],
+            listener,
+            c,
+            radiated,
+            tie_break,
+            in_line,
+            carrier,
+        )
+        distance, angle, lit, kl = term["distance"], term["angle"], term["lit"], term["kl"]
+        near, cannot, waves = term["near"], term["cannot"], term["waves"]
+        moved = lit[in_line] & ~was_lit
+
+        # The waves' terms add up coherently, as one diffracted wave, except in the
+        # transition zone round each wave's boundary: there its terms stand in for the
+        # geometric wave they continue. In the bands where the paths add in energy a
+        # term continues its geometric wave by c and is part of the diffracted wave by
+        # s = sqrt(1 - c^2) (_continued, :mod:`~acoustic_spaces.engine.clusters`); in
+        # the others all of it adds in pressure.
+        # Near an end that fades, each wave's term counts whether its path is found or not:
+        # it fades out past the end, and the end's own edge takes the path round it
+        # (end_fades), on the dark side where the path round the end is found and on the
+        # lit side where its reflection point leaves the face past the end, or lies on
+        # another face in the face's plane, or past another edge of the face: there the
+        # edge fade has the path, found or just missed, and leaves this edge's term of it
+        # to this one, which fades. Not a reflection off a face of a solid whose plane the
+        # source side or the listener side lies in or behind, within the tolerance, which
+        # has no path of its own in the early stage (it follows reflections off the planes
+        # an end lies in front of only) nor in the edge fade: in the plane the end is its
+        # own image, and the reflection runs along the incident wave's way (on a rigid
+        # wall's face the wave has twice the pressure, which the early stage leaves out).
+        # Counted, its term at the wall's end would take the incident wave off the paths a
+        # second time (with the listener on a wall 3 m past its end and the source 7 m
+        # before it, 10 um off its plane: 14 to 23 dB). Both sides alike, as the paths are
+        # the same either way, whichever end is in the plane (``cannot``, _term_core). (A
+        # screen's faces along a way through edges in a row are the incident wave's,
+        # _in_line.)
+        counted = (lit == (found >= 0)) | (near[:, None] & ~cannot)
+        counted[in_line] |= moved
+        energy = np.zeros((len(edge), self.wavenumber.shape[0]))
+        pressure = (waves * counted[:, :, None, None]).sum(axis=1)
+        energy[:, : self.coherent] = np.mean(np.abs(pressure[:, : self.coherent]) ** 2, axis=2)
+        if clusters is not None:
+            late = slice(self.coherent, None)
+            carried = (waves * counted[:, :, None, None])[:, :, late]
+            kept = self._continued(kl[:, late], angle, lit, late)
+            share = np.sqrt(np.maximum(1.0 - kept**2, 0.0))
+            # The geometric wave of each term: its specular path where that was found,
+            # with the path's planes and image (the image alone where the path does not
+            # carry its faces).
+            points, planes = images.copy(), sequences.copy()
+            with_faces = np.ones(found.shape, dtype=bool)
+            hit = found >= 0
+            points[hit] = _image_sources(listener, paths)[found[hit]]
+            rows_found, at = np.unique(found[hit], return_inverse=True)
+            sequence, carries = _sequences(self.model, paths, rows_found, 3)
+            planes[hit], with_faces[hit] = sequence[at.reshape(-1)], carries[at.reshape(-1)]
+            rows, cols = np.nonzero(counted)
+            # On a way with edges in a row (_in_line), a face along the way has its
+            # reflection on its boundary too: one wave with the incident wave.
+            along = np.zeros_like(counted)
+            along[on_ways, 1:] = np.abs(angle[on_ways, 1:]) <= _ON_BOUNDARY
+            wave = np.where(along[rows, cols], 0, cols)
+            keys = clusters.geometric(
+                self._mirror(planes[rows, wave]),
+                orders[rows, wave],
+                points[rows, wave],
+                with_faces[rows, wave],
+            )
+            # A face the wave comes from behind has no geometric wave of its own.
+            alone = ~front[rows, cols]
+            keys[alone] = clusters.private(int(alone.sum()))
+            clusters.add(start + rows, keys, kept[rows, cols] * carried[rows, cols], distance[rows])
+            clusters.add(
+                start + np.arange(len(edge)),
+                clusters.diffracted(*(self._mirror(side) for side in _sides(c))),
+                np.sum(share * carried, axis=1),
+                distance,
+            )
+        leg_cosines = term["leg_cosines"]
+
+        def corners(i: int) -> list[np.ndarray]:
+            if kind[i] == 1:
+                return [c["bounce"][i], c["point"][i]]
+            if kind[i] == 2:
+                return [c["point"][i], c["bounce"][i]]
+            if kind[i] == 3:
+                return [c["bounce"][i], c["point"][i], c["bounce2"][i]]
+            return [c["point"][i]]
+
+        def faces(i: int) -> np.ndarray:
+            if kind[i] == 3:
+                return np.array([c["face"][i], c["face2"][i]], dtype=np.int64)
+            return np.array([c["face"][i]] if kind[i] else [], dtype=np.int64)
+
+        def cosines(i: int) -> np.ndarray:
+            return leg_cosines[: 2 if kind[i] == 3 else 1 if kind[i] else 0, i].copy()
+
+        last = np.where((kind == 2)[:, None], c["bounce"], c["point"])
+        last = np.where((kind == 3)[:, None], c["bounce2"], last)
+
+        return {
+            "c": c,
+            "waves": waves,
+            "counted": counted,
+            "energy": energy,
+            "spectrum": self._spectrum(pressure, distance),
+            "distance": distance,
+            "order": np.where(kind == 3, 2, np.where(kind > 0, 1, 0)).astype(np.int64),
+            "edge": edge,
+            "last": last,
+            "corners": corners,
+            "faces": faces,
+            "cosines": cosines,
+            "in_line": on_ways,
+        }
+
+    def _term_core(
+        self,
+        edge,
+        t_k,
+        source_side,
+        listener_side,
+        listener,
+        way: dict,
+        radiated,
+        tie_break,
+        in_line,
+        carrier,
+    ) -> dict:
+        """The terms of the paths over one edge from ``source_side`` to ``listener_side``
+        (C, 3: the source, or its image in the plane a path reflects off before the edge;
+        the listener, or its image in the plane after it) that touch ``edge`` (C,)
+        ``t_k`` along it. ``way`` has the rest of each path, by the keys :meth:`_combos`
+        gives: where it touches the edge's line (``t_line``, before the snap to an end
+        that gives ``t_k``); its legs from the two sides, ``r1`` and ``r2``; where the
+        source side lies round the edge, ``rho_s`` and ``phi_s``, and the listener side's
+        angle, ``phi_r``; and its reflections on the way from the source to ``listener``:
+        ``kind`` (0 none, 1 before the edge, 2 after it, 3 both), the face ``face`` it
+        reflects off before or after the edge and the point ``bounce`` there, and, of
+        kind 3, the face after it ``face2`` and the point ``bounce2``.
+        ``radiated(first, r1, distance)`` gives the source's amplitude (C, B) towards
+        each path's first point ``first`` (the reflection before the edge, or the edge's
+        point), ``r1`` from the source side to the edge, with the air on the whole way
+        ``distance``. ``tie_break(angle)`` gives, for the listener side's angles from the
+        three waves' boundaries (C, 3), whether each wave is lit exactly on its boundary.
+        ``in_line`` are the rows on ways with edges in a row that count on the lit side
+        of their incident wave's boundary, and ``carrier`` the row of each such way that
+        carries its wave (:meth:`_in_line`).
+
+        Returns the paths' lengths ``distance`` (C,); the listener side's angles from the
+        waves' boundaries ``angle`` (C, 3: the incident wave, off face 0, off face n),
+        after the turns along ways with edges in a row and through corners, and whether
+        each wave is lit, ``lit``; the distance parameters ``kl`` (C, B, M); whether each
+        path touches its edge's line within reach of an end that fades, ``near`` (C,),
+        and the reflections whose terms do not count there whether their paths are found
+        or not, ``cannot`` (C, 3); the waves' terms ``waves`` (C, 3, B, M); and the
+        cosine each reflection on the way meets its face at where its phase is that
+        face's absorption's, ``leg_cosines`` (2, C; NaN elsewhere,
+        EarlyReflections.cosines)."""
+        model, edges = self.model, self.edges
+        kind = way["kind"]
+        r1, r2 = way["r1"], way["r2"]
+        n = edges.wedge[edge]
+        k = self.wavenumber[None, :, :]  # (1, B, M)
+        distance = r1 + r2
+        point = edges.start[edge] + t_k[:, None] * edges.direction[edge]
+
+        # The pressure of each term: the wedge coefficient, spreading, air, the
+        # source's directivity and the reflections on the way.
+        sin_beta = np.clip(way["rho_s"] / r1, 1e-12, 1.0)
+        length_param = r1 * r2 / distance * sin_beta**2
+        phi_r = way["phi_r"]
+        angle = boundary_angles(n, phi_r, way["phi_s"])
+        # The paths near an end of their edge that fades (their shares are below).
+        length = edges.length[edge]
+        fades = self.fades[edge]
+        near, reach = near_fading_end(fades, t_k, length, r1, r2, sin_beta, self.k_min)
+        # The rows on a way with edges in a row (in_line) count on the lit side of their
+        # incident wave's boundary, the way mirrored in it there. The way turns by half
+        # the mirror at each end, the listener side one way and the source side the
+        # other: the incident wave's terms take the angle between the two sides only,
+        # and the reflections' terms, which take the sum of their angles, stay where they
+        # are, as they do with the source and the listener swapped (moving the listener
+        # side alone also turned a face's reflection across its boundary where the
+        # source side lies in that face's plane, and not where the listener side does).
+        phi_s = way["phi_s"]
         if len(in_line):
             phi_r, phi_s = phi_r.copy(), phi_s.copy()
             mirror = angle[in_line, 0] * np.sign(phi_r[in_line] - phi_s[in_line])
@@ -2140,9 +2333,9 @@ class EdgeDiffraction:
             model,
             edges,
             edge[cornered],
-            c["source_side"][cornered],
-            c["point"][cornered],
-            c["listener_side"][cornered],
+            source_side[cornered],
+            point[cornered],
+            listener_side[cornered],
             _TOLERANCE * self.size,
         )
         if through.any():
@@ -2157,28 +2350,20 @@ class EdgeDiffraction:
             reflected = np.where(nearer_n, through[:, 2], through[:, 1])
             phi_r[cornered] += np.where(through[:, 0], onto, np.where(reflected, off, 0.0))
             angle = boundary_angles(n, phi_r, phi_s)
-        self._own_paths(listener, c, found, angle[:, 0] < -_ON_BOUNDARY)
-        lit = (angle > _ON_BOUNDARY) | ((np.abs(angle) <= _ON_BOUNDARY) & (found >= 0))
+        lit = (angle > _ON_BOUNDARY) | ((np.abs(angle) <= _ON_BOUNDARY) & tie_break(angle))
         # The incident wave's term only: a face along the way has its reflection on
         # its boundary too, on the side it has in the row that carries the wave.
         lit[in_line, 0] |= np.abs(angle[in_line, 0]) <= _ON_BOUNDARY
-        moved = lit[in_line] & ~was_lit
         kl = k * length_param[:, None, None]
         before = (kind == 1) | (kind == 3)  # a reflection before the edge
-        first = np.where(before[:, None], c["bounce"], c["point"])
-        departure = first - self.source
-        departure /= np.maximum(np.linalg.norm(departure, axis=1), 1e-300)[:, None]
-        # A coherent array near the edge: its sound where it meets the edge.
-        weight = source_weights(
-            self.directivity, self.orientation, departure, len(self.air), distances=r1
-        )  # (C, B)
-        amplitude = np.sqrt(weight * np.exp(-np.outer(distance, self.air)) / (4.0 * np.pi))
+        first = np.where(before[:, None], way["bounce"], point)
+        amplitude = radiated(first, r1, distance)  # (C, B)
         amplitude /= np.sqrt(r1 * r2 * distance)[:, None]
         # The reflections on the way: before the edge or after it ("face", "bounce"),
         # and after it as well for the paths that reflect on both sides ("face2").
         legs = (
-            (c["face"], c["bounce"], before),
-            (c["face2"], c["bounce2"], np.zeros(len(kind), dtype=bool)),
+            (way["face"], way["bounce"], before),
+            (way["face2"], way["bounce2"], np.zeros(len(kind), dtype=bool)),
         )
         for faces, _, _ in legs:
             on_plane = faces >= 0
@@ -2218,7 +2403,7 @@ class EdgeDiffraction:
                 # value. At a corner of a solid (vertex_shares) the shares are the solid's
                 # for the incident wave and each face's own for its reflection.
                 end = at[cornered]
-                after = c["listener_side"][cornered] - c["point"][cornered]
+                after = listener_side[cornered] - point[cornered]
                 hidden = np.repeat(corner_shares(edges, edge[cornered], end, after)[:, None], 4, 1)
                 solid = vertex[cornered] >= 0
                 if solid.any():
@@ -2233,7 +2418,7 @@ class EdgeDiffraction:
                 on = _on_boundary_terms(n[cornered], eps[rows], through)
                 at_corner[rows, :, end] = np.where(on, share, np.nan)
             shares = along_edge(
-                c["t_line"][fading],
+                way["t_line"][fading],
                 length[fading],
                 scale,
                 fades[fading],
@@ -2285,7 +2470,7 @@ class EdgeDiffraction:
                 # join, and the edge's farther off.
                 g = rows[ground]
                 leg = np.where(via_source, r1[rows], r2[rows])[ground]
-                edge_point = c["point"][g]
+                edge_point = point[g]
                 source = np.broadcast_to(self.source, edge_point.shape)
                 hearer = np.broadcast_to(listener, edge_point.shape)
                 twice = (kind[g] == 3)[:, None]
@@ -2293,8 +2478,8 @@ class EdgeDiffraction:
                 # The point on the far side of the edge from this leg's reflection.
                 beyond = np.where(
                     ahead,
-                    np.where(twice, c["bounce2"][g], hearer),
-                    np.where(twice, c["bounce"][g], source),
+                    np.where(twice, way["bounce2"][g], hearer),
+                    np.where(twice, way["bounce"][g], source),
                 )
                 at = bounce[ground]
                 own = (np.where(ahead, source, edge_point), at, np.where(ahead, edge_point, hearer))
@@ -2308,7 +2493,7 @@ class EdgeDiffraction:
                 on_ground.append(
                     (g, kept_near * geometric + (1.0 - kept_near) * from_edge[:, None])
                 )
-        factors = self._face_factors(edge, sin_beta, c["phi_s"])
+        factors = self._face_factors(edge, sin_beta, way["phi_s"])
         waves = _waves(n, phi_r, phi_s, kl, lit, factors, fading, shares)
         # The row that carries the wave of a way with edges in a row (_in_line): its
         # term on the dark side is half the wave, by the share its edge gives; the other
@@ -2324,30 +2509,10 @@ class EdgeDiffraction:
         waves *= common[:, None]  # (C, 3, B, M): incident, off face 0, off face n
         for g, factor in on_ground:
             waves[g] *= factor
-
-        # The waves' terms add up coherently, as one diffracted wave, except in the
-        # transition zone round each wave's boundary: there its terms stand in for the
-        # geometric wave they continue. In the bands where the paths add in energy a
-        # term continues its geometric wave by c and is part of the diffracted wave by
-        # s = sqrt(1 - c^2) (_continued, :mod:`~acoustic_spaces.engine.clusters`); in
-        # the others all of it adds in pressure.
-        # Near an end that fades, each wave's term counts whether its path is found or not:
-        # it fades out past the end, and the end's own edge takes the path round it
-        # (end_fades), on the dark side where the path round the end is found and on the
-        # lit side where its reflection point leaves the face past the end, or lies on
-        # another face in the face's plane, or past another edge of the face: there the
-        # edge fade has the path, found or just missed, and leaves this edge's term of it
-        # to this one, which fades. Not a reflection off a face of a solid whose plane the
-        # source side or the listener side lies in or behind, within the tolerance, which
-        # has no path of its own in the early stage (it follows reflections off the planes
-        # an end lies in front of only) nor in the edge fade: in the plane the end is its
-        # own image, and the reflection runs along the incident wave's way (on a rigid
-        # wall's face the wave has twice the pressure, which the early stage leaves out).
-        # Counted, its term at the wall's end would take the incident wave off the paths a
-        # second time (with the listener on a wall 3 m past its end and the source 7 m
-        # before it, 10 um off its plane: 14 to 23 dB). Both sides alike, as the paths are
-        # the same either way, whichever end is in the plane. (A screen's faces along a
-        # way through edges in a row are the incident wave's, _in_line.)
+        # The reflections off a face of a solid whose plane the source side or the
+        # listener side lies in or behind, within the tolerance: near an end that fades
+        # their terms do not count whether their paths are found or not, as the others'
+        # do (_single).
         tol = _TOLERANCE * self.size
         solid = n < 2.0 - 1e-9
         rho_r = r2 * sin_beta
@@ -2355,91 +2520,26 @@ class EdgeDiffraction:
             [
                 np.zeros(len(edge), dtype=bool),
                 solid
-                & ((c["rho_s"] * np.sin(c["phi_s"]) <= tol) | (rho_r * np.sin(c["phi_r"]) <= tol)),
+                & (
+                    (way["rho_s"] * np.sin(way["phi_s"]) <= tol)
+                    | (rho_r * np.sin(way["phi_r"]) <= tol)
+                ),
                 solid
                 & (
-                    (c["rho_s"] * np.sin(n * np.pi - c["phi_s"]) <= tol)
-                    | (rho_r * np.sin(n * np.pi - c["phi_r"]) <= tol)
+                    (way["rho_s"] * np.sin(n * np.pi - way["phi_s"]) <= tol)
+                    | (rho_r * np.sin(n * np.pi - way["phi_r"]) <= tol)
                 ),
             ]
         )
-        counted = (lit == (found >= 0)) | (near[:, None] & ~cannot)
-        counted[in_line] |= moved
-        energy = np.zeros((len(edge), self.wavenumber.shape[0]))
-        pressure = (waves * counted[:, :, None, None]).sum(axis=1)
-        energy[:, : self.coherent] = np.mean(np.abs(pressure[:, : self.coherent]) ** 2, axis=2)
-        if clusters is not None:
-            late = slice(self.coherent, None)
-            carried = (waves * counted[:, :, None, None])[:, :, late]
-            kept = self._continued(kl[:, late], angle, lit, late)
-            share = np.sqrt(np.maximum(1.0 - kept**2, 0.0))
-            # The geometric wave of each term: its specular path where that was found,
-            # with the path's planes and image (the image alone where the path does not
-            # carry its faces).
-            points, planes = images.copy(), sequences.copy()
-            with_faces = np.ones(found.shape, dtype=bool)
-            hit = found >= 0
-            points[hit] = _image_sources(listener, paths)[found[hit]]
-            rows_found, at = np.unique(found[hit], return_inverse=True)
-            sequence, carries = _sequences(self.model, paths, rows_found, 3)
-            planes[hit], with_faces[hit] = sequence[at.reshape(-1)], carries[at.reshape(-1)]
-            rows, cols = np.nonzero(counted)
-            # On a way with edges in a row (_in_line), a face along the way has its
-            # reflection on its boundary too: one wave with the incident wave.
-            along = np.zeros_like(counted)
-            along[on_ways, 1:] = np.abs(angle[on_ways, 1:]) <= _ON_BOUNDARY
-            wave = np.where(along[rows, cols], 0, cols)
-            keys = clusters.geometric(
-                self._mirror(planes[rows, wave]),
-                orders[rows, wave],
-                points[rows, wave],
-                with_faces[rows, wave],
-            )
-            # A face the wave comes from behind has no geometric wave of its own.
-            alone = ~front[rows, cols]
-            keys[alone] = clusters.private(int(alone.sum()))
-            clusters.add(start + rows, keys, kept[rows, cols] * carried[rows, cols], distance[rows])
-            clusters.add(
-                start + np.arange(len(edge)),
-                clusters.diffracted(*(self._mirror(side) for side in _sides(c))),
-                np.sum(share * carried, axis=1),
-                distance,
-            )
-
-        def corners(i: int) -> list[np.ndarray]:
-            if kind[i] == 1:
-                return [c["bounce"][i], c["point"][i]]
-            if kind[i] == 2:
-                return [c["point"][i], c["bounce"][i]]
-            if kind[i] == 3:
-                return [c["bounce"][i], c["point"][i], c["bounce2"][i]]
-            return [c["point"][i]]
-
-        def faces(i: int) -> np.ndarray:
-            if kind[i] == 3:
-                return np.array([c["face"][i], c["face2"][i]], dtype=np.int64)
-            return np.array([c["face"][i]] if kind[i] else [], dtype=np.int64)
-
-        def cosines(i: int) -> np.ndarray:
-            return leg_cosines[: 2 if kind[i] == 3 else 1 if kind[i] else 0, i].copy()
-
-        last = np.where((kind == 2)[:, None], c["bounce"], c["point"])
-        last = np.where((kind == 3)[:, None], c["bounce2"], last)
-
         return {
-            "c": c,
-            "waves": waves,
-            "counted": counted,
-            "energy": energy,
-            "spectrum": self._spectrum(pressure, distance),
             "distance": distance,
-            "order": np.where(kind == 3, 2, np.where(kind > 0, 1, 0)).astype(np.int64),
-            "edge": edge,
-            "last": last,
-            "corners": corners,
-            "faces": faces,
-            "cosines": cosines,
-            "in_line": on_ways,
+            "angle": angle,
+            "lit": lit,
+            "kl": kl,
+            "near": near,
+            "cannot": cannot,
+            "waves": waves,
+            "leg_cosines": leg_cosines,
         }
 
     def _double(
@@ -2941,7 +3041,7 @@ class EdgeDiffraction:
         # and gone past its end. At a thin screen's end that fades (thin_ends) it counts
         # by half, midway between the two, as a path over one edge does there, and a
         # term on its boundary by the share of its wave the corner hides from the way on
-        # to the next point, or the rest of it, as for a path over one edge (_single): so
+        # to the next point, or the rest of it, as for a path over one edge (_term_core): so
         # the paths over the two pieces of a bent edge, at their joint, are one path, not
         # two. At a solid's end it counts whole, as on an endless edge.
         shares = []
