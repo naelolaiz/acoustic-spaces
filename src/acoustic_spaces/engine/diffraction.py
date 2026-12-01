@@ -45,7 +45,15 @@ edge stands on), not off a face of the plane elsewhere (a roof level with a barr
 top).
 
 With ``second_order`` the direct sound also bends over two edges in turn: over a thick
-wall or a pillar, round both of its corners. Its shortest path touches each edge where
+wall or a pillar, round both of its corners. With ``first_order`` and ``direct`` it does
+where the path goes on from a path over one edge: the listener in the open side of the
+first edge (which the path over it alone reaches), or the source in the open side of the
+second; that path over one edge then bends round the other where that edge cuts its way
+or stands near it, as the specular paths do at the edges near their way
+(:mod:`~acoustic_spaces.engine.edge_fade`), and the sound over a flat roof whose edges
+both lie near the way passes them in a row. Only the paths over two edges that no path
+over one edge leads to are left out: over a thick wall, where neither of its corners
+sees both the source and the listener. Its shortest path touches each edge where
 the path makes equal angles with it on both sides. The wave from the first edge reaches
 the second as a wave of its own, which the second bends again: where the path runs along
 a face between them (the top of a thick wall), that wave already holds the face's
@@ -1368,7 +1376,8 @@ class EdgeDiffraction:
 
     ``mode`` is ``"direct"`` (the direct sound only), ``"first_order"`` (also the
     first-order reflections, before or after the edge) or ``"second_order"`` (also the
-    direct sound over two edges in turn); with ``both_sides`` the paths over one edge
+    direct sound over every pair of edges in turn, not only where it goes on from a path
+    over one edge); with ``both_sides`` the paths over one edge
     may also reflect both before and after it (the four paths over a barrier on the
     ground). ``air`` is the energy
     attenuation per metre per band; ``directivity`` and ``orientation`` are the source's,
@@ -1408,7 +1417,13 @@ class EdgeDiffraction:
         self.coherent = int(coherent)
         self.reflections = mode != "direct"
         self.both_sides = bool(both_sides) and self.reflections
+        #: Whether the direct sound goes over every pair of edges in turn
+        #: (``second_order``), or only where that goes on from a path over one edge.
         self.two_edges = mode == "second_order"
+        #: (n, 2) the first and second edge of each path over two edges that :meth:`apply`
+        #: found last, heard or not: the edge fade's products of their terms give way to
+        #: them.
+        self.over_two = np.zeros((0, 2), dtype=np.int64)
         self.threads = int(threads)
         self._edge_pair_cache: np.ndarray | None = None
         #: The paths :meth:`apply` returned last and the waves of their pieces.
@@ -1565,6 +1580,7 @@ class EdgeDiffraction:
         :attr:`ledger` with the paths returned, for the edge fade to add to."""
         listener = np.asarray(listener, dtype=float)
         self.ledger = self.unheard = None
+        self.over_two = np.zeros((0, 2), dtype=np.int64)
         if len(self.edges) == 0:
             return paths
         combos = self._combos(listener, max_delay_s)
@@ -1578,9 +1594,7 @@ class EdgeDiffraction:
             single = self._single(listener, paths, combos, clusters, first, left_out)
         if single is not None:
             first += len(single["distance"])
-        double = None
-        if self.two_edges:
-            double = self._double(listener, max_delay_s, single, clusters, first, left_out)
+        double = self._double(listener, max_delay_s, single, clusters, first, left_out)
         if single is None and double is None:
             if clusters is not None:
                 self.ledger = (paths, clusters)
@@ -2491,6 +2505,11 @@ class EdgeDiffraction:
         _, rho_21, phi_21, in_21 = edges.frame(e1, p2)
         _, rho_12, phi_12, in_12 = edges.frame(e2, p1)
         ok &= in_21 & (rho_21 > tolerance) & in_12 & (rho_12 > tolerance)
+        if not self.two_edges:
+            # Where a path over one edge goes on round the other: the listener in the
+            # first edge's open side, or the source in the second's.
+            _, rho_s2, _, in_s2 = edges.frame(e2, np.broadcast_to(self.source, p1.shape))
+            ok &= heard[e1] | (in_s2 & (rho_s2 > tolerance))
         # Along the plane of a screen (an edge open over 2 pi, its two faces in one plane)
         # the edge's wave on one face is the negative of that on the other. Where the path
         # runs in that plane on to an edge whose faces are not in it (past the screen's
@@ -2582,6 +2601,7 @@ class EdgeDiffraction:
         ways, side = _ways(edges, e1, e2, phi_21, rho_21, phi_12, rho_12, n1, n2, tolerance)
         paths = len(e1)
         out_e1, out_p1, out_p2, out_distance = e1, p1, p2, distance
+        self.over_two = np.column_stack([e1, e2])
         if len(ways) > paths:
             e1, e2, d1, d2, p1, p2, r0, r1, r2 = (
                 a[ways] for a in (e1, e2, d1, d2, p1, p2, r0, r1, r2)

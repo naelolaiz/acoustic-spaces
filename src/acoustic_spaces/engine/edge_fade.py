@@ -2145,15 +2145,20 @@ class EdgeFade:
                     clear[side] &= self._beyond(
                         table, slot[sel], side, where, plane, images[side][slot[sel]]
                     )
-            # Not towards an event that stops a missed path, which blocks it there.
+            # Not towards an event that stops a missed path, which blocks it there; the
+            # terms whose path over the edge is clear on past it too are marked (open).
             free = table["free"][slot[sel]]
+            open_ = np.zeros(len(edge), dtype=bool)
+            open_[sel] = clear[0] & clear[1]
             sel = sel[(clear[0] | free[:, 0]) & (clear[1] | free[:, 1])]
+        else:
+            open_ = np.zeros(len(edge), dtype=bool)
         if len(sel) == 0:
             return None
         edge, slot, column, n, point = edge[sel], slot[sel], column[sel], n[sel], point[sel]
         r1, r2, rho_s, lit, t_k = r1[sel], r2[sel], rho_s[sel], lit[sel], t_k[sel]
         phi_s, phi_r, explains, leg = phi_s[sel], phi_r[sel], explains[sel], leg[sel]
-        angle = angle[sel]
+        angle, open_ = angle[sel], open_[sel]
         index = np.arange(len(edge))
 
         # The term of the event's own boundary, relative to the path; and at a leg, those
@@ -2235,6 +2240,7 @@ class EdgeFade:
         edge, slot, column, point, lit = edge[sel], slot[sel], column[sel], point[sel], lit[sel]
         r1, r2, detour, explains = r1[sel], r2[sel], detour[sel], explains[sel]
         return {
+            "open": open_[sel],
             "slot": slot,
             "path": table["path"][slot],
             "group": table["group"][slot],
@@ -2394,6 +2400,60 @@ class EdgeFade:
         )
         return np.sqrt(1.0 - scattering)
 
+    def _gives_way(self, t: dict, a: np.ndarray, b: np.ndarray, k: int) -> np.ndarray:
+        """Whether the product of the terms ``a`` and ``b`` of ``t`` (at different events
+        of a path of order ``k``, the product of nothing else) is a path over two edges
+        that the edge diffraction has found
+        (:attr:`~acoustic_spaces.engine.diffraction.EdgeDiffraction.over_two`): one that
+        reflects nowhere, each of its reflections the event of one of the terms, whose
+        edge's term stands in for it."""
+        over = self.d.over_two
+        if len(over) == 0 or len(a) == 0:
+            return np.zeros(len(a), dtype=bool)
+        at_a, at_b = t["at"][a], t["at"][b]
+        before = at_a < at_b
+        first = np.where(before, t["edge"][a], t["edge"][b])
+        second = np.where(before, t["edge"][b], t["edge"][a])
+        count = len(self.edges)
+        found = np.isin(first * count + second, over[:, 0] * count + over[:, 1])
+        return found & ((at_a % 2) + (at_b % 2) == k)
+
+    def _given_way(self, t, cell, at_cell, path, q0, k, event, on, late) -> tuple:
+        """For the rows ``on`` (terms ``q0``, of the paths ``path``) that pass ``event``,
+        the parts (continuing the path, of the event's diffracted wave, the rest; in the
+        bands ``late``) of the terms there whose product with the row's term gives way to
+        a path over the two edges (:meth:`_gives_way`), summed as the event's terms are
+        (``cell``, ``at_cell``); None where there are none."""
+        if len(self.d.over_two) == 0:
+            return None
+        rows = np.flatnonzero(on)
+        rows = rows[(event % 2) + (t["at"][q0[rows]] % 2) == k]
+        if len(rows) == 0:
+            return None
+        order = np.argsort(cell, kind="stable")
+        starts = np.searchsorted(cell[order], np.arange(at_cell.max() + 2))
+        there = at_cell[path[rows], event]
+        size = starts[there + 1] - starts[there]
+        mine = np.repeat(rows, size)
+        u = order[np.arange(size.sum()) - np.repeat(np.cumsum(size) - size, size) + np.repeat(starts[there], size)]
+        sel = self._gives_way(t, u, q0[mine], k)
+        if not sel.any():
+            return None
+        mine, u = mine[sel], u[sel]
+        own = t["pressure"][u][:, late]
+        share = t["share"][u]
+        parts = (
+            np.sqrt(np.maximum(1.0 - share**2, 0.0)) * own,
+            share * own + t["others_bent"][u],
+            t["others_on"][u],
+        )
+        out = []
+        for value in parts:
+            total = np.zeros((len(q0), *own.shape[1:]), dtype=complex)
+            np.add.at(total, mine, value)
+            out.append(total[on])
+        return tuple(out)
+
     def _combine(self, listener, go: dict, k: int, t: dict, floor: float) -> dict:
         """The paths over the edges for the terms ``t`` of the paths ``go``: each term
         with its share of its path's product over the events (see the module notes),
@@ -2515,7 +2575,18 @@ class EdgeFade:
                 which, q = pairs
                 kept = heard(which, q, event, False)
                 which, q = which[kept], q[kept]
-                keep = np.flatnonzero(~need[row])
+                # A product of two terms that is a path over two edges the edge
+                # diffraction has gives way to it; where its path's other term is at a
+                # leg that stops the path, the term goes on alone if its own path over
+                # its edge is clear past there (see the module notes).
+                mine = path[row[which]]
+                whole = plain[which] & ~(
+                    two[mine] & (event == fail[mine]) & (t["at"][row[which]] != fail2[mine])
+                )
+                way = whole & self._gives_way(t, row[which], q, k)
+                onward = np.unique(which[way & (t["at"][q] % 2 == 0) & t["open"][row[which]]])
+                which, q = which[~way], q[~way]
+                keep = np.union1d(np.flatnonzero(~need[row]), onward)
                 taken = stop[which]
                 at_first = event == fail[path[row[which]]]
                 taken[:, 0] = np.where(at_first, q, taken[:, 0])
@@ -2546,6 +2617,9 @@ class EdgeFade:
                 which, q = pairs
                 kept = heard(which, q, event, True)
                 which, q = which[kept], q[kept]
+                whole = plain[which] & ~missed[path[row[which]]]
+                way = whole & self._gives_way(t, row[which], q, k)
+                which, q = which[~way], q[~way]
                 more = factor[which] * term[q, :coherent]
                 big = np.abs(term[row[which], :coherent] * more).max(axis=(1, 2)) >= _NEGLIGIBLE
                 which, q, more = which[big], q[big], more[big]
@@ -2714,16 +2788,29 @@ class EdgeFade:
             # The events each term passes: what of them continues the path (keep), and
             # all of them (whole); what of each is part of its diffracted wave, which the
             # others continue, is a piece of that wave (bent_at).
+            # A term with no stop terms takes off each event's the terms whose product with
+            # it gives way to a path over the two edges (as in _combine).
             passed = []
             keep, whole = np.ones_like(g0), np.ones_like(g0)
+            alone = (stop[r, 0] < 0) & (stop[r, 1] < 0)
+            given = {}
             for event in range(events):
                 on = passing[q0] & (t["at"][q0] > event)
                 on &= (event != fail[path]) & (event != fail2[path])
                 if on.any():
                     passed.append((event, on))
                     there = at_cell[path[on], event]
-                    keep[on] *= 1.0 + event_cont[there]
-                    whole[on] *= 1.0 + event_cont[there] + event_bent[there] + event_on[there]
+                    cont, bent_part, rest_part = event_cont[there], event_bent[there], event_on[there]
+                    away = self._given_way(t, cell, at_cell, path, q0, k, event, on & alone, late)
+                    if away is not None:
+                        inner = (on & alone)[on]
+                        cont, bent_part, rest_part = cont.copy(), bent_part.copy(), rest_part.copy()
+                        cont[inner] -= away[0]
+                        bent_part[inner] -= away[1]
+                        rest_part[inner] -= away[2]
+                    given[event] = (cont, bent_part)
+                    keep[on] *= 1.0 + cont
+                    whole[on] *= 1.0 + cont + bent_part + rest_part
             mid = g1 * g2
             geometric = g0 * mid * keep
             diffracted = [d0 * mid * keep, g0 * d1 * g2 * keep, g0 * g1 * d2 * keep]
@@ -2732,9 +2819,9 @@ class EdgeFade:
                 others = np.ones_like(g0)
                 for other, there in passed:
                     if other != event:
-                        others[there] *= 1.0 + event_cont[at_cell[path[there], other]]
+                        others[there] *= 1.0 + given[other][0]
                 part = np.zeros_like(g0)
-                part[on] = (g0 * mid * others)[on] * event_bent[at_cell[path[on], event]]
+                part[on] = (g0 * mid * others)[on] * given[event][1]
                 bent_at.append((event, on, part))
             rest = w0 * w1 * w2 * whole - geometric - sum(diffracted)
             for _, _, part in bent_at:
