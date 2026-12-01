@@ -1,0 +1,171 @@
+"""The keys of paths over edges: each path over one edge or several in turn, with the
+planes it reflects off before, between and after them, named once.
+
+A path over edges (a chain) goes from the source over the edges e1, ..., en in turn to
+the listener and reflects off the planes s0 before e1, s1 between e1 and e2, and so on
+to sn after en, each run in the order the path meets its planes: (s0, e1, s1, ..., en,
+sn). Its source side is the source's image in s0, its listener side the listener's
+image in sn. Its key is the chain written one way for all the ways of writing it:
+
+- The planes by their geometric planes (TraceModel.geometric_plane): the planes in one
+  place give a point one image there.
+- Reflections off perpendicular planes commute, and give one image in either order:
+  each run is taken in the order the early stage takes a path's reflections in
+  (:func:`~acoustic_spaces.engine.early._canonical`).
+- An edge reflects off the plane of one of its faces at its own point. Where such a
+  plane comes next to the edge in the run before or after it (or can be brought there
+  by swapping reflections off perpendicular planes), the path is the chain without that
+  plane, at the column of that edge that reflects off the face (in place of the incident
+  wave). The key leaves the plane out, whichever side of the edge it was written on,
+  before anything is decided about the chain's legs (which leg a point in a plane
+  belongs to, ``_on_leg`` in the edge fade), so that the chain taken the other way
+  round, from the listener to the source, has the reversed key. An edge with two or more
+  such planes next to it would reflect twice at its own point, which no column does:
+  that chain has no key. An edge that lies in a plane where it has no face (a screen's
+  top level with a roof) keeps the plane.
+
+The type of a chain is tau = (n; |s0|, ..., |sn|): its number of edges and the number of
+planes of each run. Swapping the source and the listener reverses the key of every
+chain, and with it the type.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from acoustic_spaces.engine.early import _canonical, _perpendicular
+
+
+def chain_keys(model, edges, chain_edges, chain_planes) -> dict:
+    """The keys of the chains over the edges ``chain_edges`` (N, n) of ``edges``
+    (:class:`~acoustic_spaces.engine.diffraction.Edges`) in turn, reflecting off the
+    planes ``chain_planes`` (N, n + 1, m) of ``model``: each run from the source on, in
+    the order the path meets them, padded with -1 (as
+    :meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._chain_clear` takes
+    them). Returns ``edges`` (N, n); ``planes`` (N, n + 1, m), each run's geometric
+    planes without those of the edges' faces next to them, in canonical order, -1 after
+    them; ``face_plane`` (N, n), the geometric plane left out next to each edge (the
+    chain's column at that edge is the reflection off its face there), or -1 (also
+    where two or more were); ``tau`` (N, n + 2); and ``ok`` (N,), whether the chain has
+    a key (see the module notes: False where an edge has two or more planes of its faces
+    next to it, all of them left out)."""
+    chain_edges = np.asarray(chain_edges, dtype=np.int64)
+    planes = np.asarray(chain_planes, dtype=np.int64)
+    count, n = chain_edges.shape
+    geometric = model.geometric_plane
+    runs = _packed(np.where(planes >= 0, geometric[np.maximum(planes, 0)], -1))
+    # (N, n, 2) the geometric planes of each edge's face 0 and face n.
+    own = geometric[edges.plane[chain_edges]]
+    face_plane = np.full((count, n), -1, dtype=np.int64)
+    dropped = np.zeros((count, n), dtype=np.int64)
+    while True:
+        # The planes of each edge's faces next to it: at the end of the run before it and
+        # at the start of the run after it. One in the run between two edges may be next
+        # to both.
+        drop = np.zeros(runs.shape, dtype=bool)
+        for i in range(n):
+            for run, last in ((i, True), (i + 1, False)):
+                there = runs[:, run]
+                face = (there >= 0) & ((there == own[:, i, :1]) | (there == own[:, i, 1:]))
+                face &= _next_to(model, there, last)
+                drop[:, run] |= face
+                dropped[:, i] += face.sum(axis=1)
+                face_plane[:, i] = np.maximum(
+                    face_plane[:, i], np.where(face, there, -1).max(axis=1, initial=-1)
+                )
+        if not drop.any():
+            break
+        # Leaving a plane out may bring another next to the edge.
+        runs = _packed(np.where(drop, -1, runs))
+    ok = np.all(dropped <= 1, axis=1)
+    face_plane = np.where(dropped == 1, face_plane, -1)
+    runs = np.stack([_canonical(model, runs[:, j]) for j in range(n + 1)], axis=1)
+    return {
+        "edges": chain_edges,
+        "planes": runs,
+        "face_plane": face_plane,
+        "tau": np.column_stack([np.full(count, n), np.sum(runs >= 0, axis=2)]),
+        "ok": ok,
+    }
+
+
+def reversed_chains(chain_edges, chain_planes) -> tuple[np.ndarray, np.ndarray]:
+    """The chains over ``chain_edges`` (N, n) off ``chain_planes`` (N, n + 1, m; see
+    :func:`chain_keys`) taken the other way round, from the listener to the source: the
+    edges in reverse order, the runs in reverse order, and each run's planes in reverse
+    order, -1 after them."""
+    chain_edges = np.asarray(chain_edges, dtype=np.int64)
+    runs = _packed(np.asarray(chain_planes, dtype=np.int64))[:, ::-1]
+    m = runs.shape[2]
+    count = np.sum(runs >= 0, axis=2)
+    at = count[..., None] - 1 - np.arange(m)
+    back = np.take_along_axis(runs, np.maximum(at, 0), axis=2)
+    return chain_edges[:, ::-1].copy(), np.where(at >= 0, back, -1)
+
+
+def reversed_keys(model, keys: dict) -> dict:
+    """The keys ``keys`` (from :func:`chain_keys`) of the chains taken the other way
+    round: each key's chain reversed (:func:`reversed_chains`), its runs in canonical
+    order again (a canonical run read backwards need not be canonical), with the planes
+    left out at its edges, its type and whether it has a key reversed alike."""
+    edges, runs = reversed_chains(keys["edges"], keys["planes"])
+    runs = np.stack([_canonical(model, runs[:, j]) for j in range(runs.shape[1])], axis=1)
+    tau = keys["tau"]
+    return {
+        "edges": edges,
+        "planes": runs,
+        "face_plane": keys["face_plane"][:, ::-1].copy(),
+        "tau": np.column_stack([tau[:, 0], tau[:, :0:-1]]),
+        "ok": keys["ok"].copy(),
+    }
+
+
+def once(keys: dict) -> tuple[np.ndarray, np.ndarray]:
+    """The chains of ``keys`` (from :func:`chain_keys`) with a key, each key once: the
+    index of the first chain with each key, in the order of those chains, and for each
+    chain the number of its key there (-1 for a chain without one)."""
+    edges, planes = keys["edges"], keys["planes"]
+    rows = np.column_stack([edges, planes.reshape(len(planes), -1)])
+    valid = np.flatnonzero(keys["ok"])
+    number = np.full(len(rows), -1, dtype=np.int64)
+    if not len(valid):
+        return valid, number
+    _, first, inverse = np.unique(rows[valid], axis=0, return_index=True, return_inverse=True)
+    order = np.argsort(first)
+    rank = np.empty(len(order), dtype=np.int64)
+    rank[order] = np.arange(len(order))
+    number[valid] = rank[inverse.reshape(-1)]
+    return valid[first[order]], number
+
+
+def key_tuples(keys: dict) -> list:
+    """Each key of ``keys`` (from :func:`chain_keys`) as a tuple, (the edges, the runs),
+    each run a tuple of its planes; None for a chain without a key."""
+    out = []
+    for edges, runs, ok in zip(
+        keys["edges"].tolist(), keys["planes"].tolist(), keys["ok"].tolist(), strict=True
+    ):
+        runs = tuple(tuple(p for p in run if p >= 0) for run in runs)
+        out.append((tuple(edges), runs) if ok else None)
+    return out
+
+
+def _packed(runs: np.ndarray) -> np.ndarray:
+    """``runs`` (..., m) with the planes of each run first, in their order, and -1
+    after them."""
+    return np.take_along_axis(runs, np.argsort(runs < 0, axis=-1, kind="stable"), -1)
+
+
+def _next_to(model, run: np.ndarray, last: bool) -> np.ndarray:
+    """(N, m) whether each plane of each run ``run`` (N, m; -1 for none) comes next to
+    the edge after the run (``last``) or before it in one of the orders that swap
+    reflections off perpendicular planes: it is perpendicular to every plane between it
+    and that end of the run."""
+    out = run >= 0
+    m = run.shape[1]
+    plane = np.maximum(run, 0)
+    for a in range(m):
+        for b in range(a + 1, m) if last else range(a):
+            both = (run[:, a] >= 0) & (run[:, b] >= 0)
+            out[:, a] &= ~both | _perpendicular(model, plane[:, a], plane[:, b])
+    return out
