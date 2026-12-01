@@ -3203,10 +3203,11 @@ def test_the_way_along_a_thick_barrier_s_top(tmp_path: Path, swap: bool) -> None
     too. With both corners' paths it was 8 dB louder. The step left, 0.04 dB at 63 Hz, is
     the path back over the top (over the far corner first), which the listener below the
     plane does not have. With the source exactly in the plane and the listener above it,
-    the path over both corners counts the far corner's term of the top's reflection,
-    which takes back the near corner's on its dark side, as the edge fade does just above
-    the plane: before, it left out its waves on both their boundaries, the mean of its two
-    sides, which the coupled corners' terms no longer match (0.52 dB step)."""
+    the path over the far corner alone counts its term of the top's reflection, which
+    takes back the near corner's on its dark side, as the edge fade does just above the
+    plane, and the path over both corners carries all its waves: before, it left out its
+    waves on both their boundaries, the mean of its two sides, which the coupled corners'
+    terms no longer match (0.52 dB step)."""
     steps = (-1e-6, 0.0, 1e-6)
     if swap:
         level = np.concatenate(
@@ -3222,6 +3223,55 @@ def test_the_way_along_a_thick_barrier_s_top(tmp_path: Path, swap: bool) -> None
         level = _over_barrier(room, "second_order")
     assert np.abs(level[2] - level[0]).max() < 0.05
     np.testing.assert_allclose(level[1], level[0], atol=0.01)
+
+
+def test_a_source_in_the_plane_of_a_building_s_wall_on_a_hard_ground() -> None:
+    """A source 30 m before a building's wall, in its plane, on a hard ground, and a
+    listener 3 m in front of the wall past it: the paths round the wall's two upright
+    corners, and their copies off the ground, are those of a source 1 um off the plane
+    on the wall's side (within 0.01 dB). The path over the far corner alone counts its
+    term of the wall's reflection then, and so does its copy off the ground, which no
+    path over two edges has: with that term on the path over both corners, the copy's
+    was missing and the level 1.9 dB low at 63 Hz, and in wind the paths took the
+    weather's effect unlike just off the plane (tests/test_barriers_in_wind.py)."""
+    building = {"name": "h", "footprint": [[30, 0], [40, 0], [40, 10], [30, 10]], "height": 6}
+    corners = []
+    for y in (-1e-6, 0.0):
+        scene = Scene.model_validate(
+            {
+                "geometry": {
+                    "ground": {"extent": [[-60.0, -60.0], [90.0, 60.0]], "sky": 20.0},
+                    "buildings": [building],
+                },
+                "materials": {"hard": {"absorption": [0.02] * 8, "scattering": 0.0}},
+                "default_material": "hard",
+                "sources": [{"name": "s", "position": [0.0, y, 1.0]}],
+                "listeners": [{"name": "l", "position": [60.0, -3.0, 1.5]}],
+                "simulation": {
+                    "seed": 1,
+                    "early": {
+                        "method": "image_sources",
+                        "max_order": 1,
+                        "diffraction": "second_order",
+                        "diffraction_reflections": "both_sides",
+                        "rows": "edges",
+                    },
+                    "late": {"rays": 200},
+                    "ir_length_s": 0.3,
+                },
+            }
+        )
+        paths = early_paths(Room.from_scene(scene), "s", "l")
+        found = {}
+        for i in np.flatnonzero(paths.edge >= 0):
+            at = paths.points[i][1:-1]
+            at = at[at[:, 2] > 1e-6]  # the points on edges, not on the ground
+            if np.all(np.isin(np.round(at[:, 0], 6), (30.0, 40.0)) & (np.abs(at[:, 1]) < 1e-3)):
+                found[(int(paths.edge[i]), int(paths.order[i]), len(at))] = paths.energy[i, :4]
+        corners.append(found)
+    assert sorted(corners[0]) == sorted(corners[1]) and len(corners[0]) >= 4
+    for key, energy in corners[0].items():
+        np.testing.assert_allclose(10 * np.log10(corners[1][key] / energy), 0.0, atol=0.01)
 
 
 def _by_two_planes(width: float, case: str, near: float, early: dict | None = None) -> Room:
