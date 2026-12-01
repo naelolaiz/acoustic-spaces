@@ -212,7 +212,9 @@ class EdgeFade:
     differs. ``edge_paths`` is
     ``diffraction``'s (:class:`~acoustic_spaces.engine.diffraction.EdgeDiffraction`),
     whose cores the paths over edges here take; None takes it from there, and another
-    value raises ValueError."""
+    value raises ValueError. With it, this is ``diffraction``'s edge fade
+    (EdgeDiffraction.edge_fade), which tells it which specular paths the early stage
+    would follow (:meth:`in_class`)."""
 
     def __init__(
         self,
@@ -265,6 +267,11 @@ class EdgeFade:
         self._sheet: np.ndarray | None = None  # the faces' sheets, once needed (_by_image)
         self._pages: Pages | None = None  # the pieces' pressure, while terms runs
         self._legs: tuple | None = None  # the faces in legs' way, once needed (_leg_faces)
+        # The candidate paths in_class found missed, for the paths and listener it was
+        # last asked at: (paths, listener, max_delay_s, {order: (images, planes)}).
+        self._class_paths: tuple | None = None
+        if self.edge_paths:
+            diffraction.edge_fade = self
 
     def covered(self, before: int, after: int) -> bool:
         """Whether the edge diffraction bends the waves from a source side mirrored in
@@ -1064,6 +1071,76 @@ class EdgeFade:
                 groups.append((k, missed))
         return [(k, go) for k, go in groups if go is not None]
 
+    def in_class(self, listener, paths: EarlyReflections, max_delay_s, sequences, found):
+        """(...) whether the specular paths off ``sequences`` (..., w: the planes each
+        reflects off in turn from the source, -1 after them) are in the model class at
+        ``listener``: those found (``found`` (...), their rows in ``paths``, or -1), and
+        of the others, up to the highest order of the candidates (:meth:`_highest`),
+        those the early stage tests and would follow whatever stops them (among those
+        :meth:`_missed` gives without ``explained``: they can be, cross no surface that
+        lets sound through and arrive by ``max_delay_s``) and those that cannot be (they
+        do not meet each of their planes from the front on the way to their images, as
+        :func:`~acoustic_spaces.engine.early._image_points` places them: the source side
+        or the listener side lies behind a plane), which have no boundary."""
+        model, source = self.model, self.d.source
+        found = np.asarray(found)
+        flat = np.asarray(sequences, dtype=np.int64).reshape(found.size, -1)
+        out = found.reshape(-1) >= 0
+        order = np.sum(flat >= 0, axis=1)
+        top = self._highest(paths)
+        for k in np.unique(order[~out & (order <= top)]):
+            rows = np.flatnonzero(~out & (order == k))
+            seqs = edge_paths._packed(flat[rows])[:, :k]
+            chain = [np.broadcast_to(source, (len(rows), 3)).copy()]
+            for j in range(k):
+                chain.append(model.mirror(chain[-1], seqs[:, j]))
+            _, possible = _image_points(model, seqs, chain, source, listener, self.tolerance)
+            out[rows[~possible]] = True
+            images, planes = self._missed_images(listener, paths, max_delay_s, int(k))
+            ask = np.flatnonzero(possible)
+            if not (len(ask) and len(images)):
+                continue
+            asked = np.sort(model.geometric_plane[seqs[ask]], axis=1)
+            hit = _match(
+                chain[-1][ask],
+                np.full(len(ask), k),
+                images,
+                np.full(len(images), k),
+                np.arange(len(images)),
+                1e-6 * self.d.size,
+                (asked, planes, np.ones(len(images), dtype=bool)),
+            )
+            out[rows[ask]] = hit >= 0
+        return out.reshape(found.shape)
+
+    def _missed_images(self, listener, paths: EarlyReflections, max_delay_s, k: int):
+        """The images of the source (n, 3) and the geometric planes, rising (n, k), of the
+        candidate specular paths of order ``k`` at ``listener`` not found in ``paths``
+        that the early stage would follow by ``max_delay_s`` (:meth:`_missed` without
+        ``explained``); kept for the paths, listener and delay last asked about."""
+        cached = self._class_paths
+        if (
+            cached is None
+            or cached[0] is not paths
+            or not np.array_equal(cached[1], listener)
+            or cached[2] != max_delay_s
+        ):
+            cached = (paths, np.array(listener, dtype=float), max_delay_s, {})
+            self._class_paths = cached
+        known = cached[3]
+        if k not in known:
+            images, planes = np.zeros((0, 3)), np.zeros((0, k), dtype=np.int64)
+            missed = None
+            if k in self.candidates:
+                missed = self._missed(self.candidates[k], listener, paths, max_delay_s, False)
+            if missed is not None:
+                images = np.broadcast_to(self.d.source, (len(missed["planes"]), 3))
+                for j in range(k):
+                    images = self.model.mirror(images, missed["planes"][:, j])
+                planes = np.sort(self.model.geometric_plane[missed["planes"]], axis=1)
+            known[k] = (images, planes)
+        return known[k]
+
     def _singles(self, listener, paths: EarlyReflections, max_delay_s) -> dict | None:
         """The paths over one edge at the events of every candidate specular path at
         ``listener`` (:meth:`_paths`), each in its own geometry; None where there are
@@ -1166,7 +1243,9 @@ class EdgeFade:
         chains["kept"] = self._kept(length, 1, self._floor(listener), chains["r1"])
         there = np.flatnonzero(chains["exists"] & chains["kept"])
         terms = [
-            self._single_terms(listener, paths, _subset(chains, there[begin : begin + _CHUNK]))
+            self._single_terms(
+                listener, paths, _subset(chains, there[begin : begin + _CHUNK]), max_delay_s
+            )
             for begin in range(0, len(there), _CHUNK)
         ]
         chains["terms"] = {
@@ -1255,7 +1334,9 @@ class EdgeFade:
             "phi_r": phi_r[sel],
         }
 
-    def _single_terms(self, listener, paths: EarlyReflections, chains: dict) -> dict:
+    def _single_terms(
+        self, listener, paths: EarlyReflections, chains: dict, max_delay_s=None
+    ) -> dict:
         """The terms of the paths over one edge ``chains`` (:meth:`_singles`, those that
         are there), as the edge diffraction has them (:meth:`EdgeDiffraction._term_core`)
         in their own geometry: from their source sides to their listener sides, with
@@ -1263,18 +1344,23 @@ class EdgeFade:
         source's directivity along the first leg, the air on the whole way, what each
         face keeps of a reflection and, from TraceModel.size_from_order on, what the
         size of its surface leaves, :meth:`_own_sizes`). Exactly on its boundary a wave
-        is lit where its specular path is found (:meth:`_lower_paths`); on the dark side
-        of the incident wave's boundary, a path with one reflection, before the edge or
-        after it, first drops that wave's specular path where it is not its own
-        (:meth:`EdgeDiffraction._own_paths`, as the edge diffraction's paths over one
-        edge do). The ways with edges in a row are not looked for here: a path on one
-        gets none of the turns :meth:`EdgeDiffraction._in_line` gives the edge
-        diffraction's own paths over one edge there.
+        is lit where its specular path is found (:meth:`_lower_paths`); without
+        edge_paths, on the dark side of the incident wave's boundary, a path with one
+        reflection, before the edge or after it, first drops that wave's specular path
+        where it is not its own (:meth:`EdgeDiffraction._own_paths`, as the edge
+        diffraction's paths over one edge do). With edge_paths the terms count by whether
+        that path is one the early stage would follow by ``max_delay_s``
+        (:meth:`EdgeDiffraction._classed`), but those at a corner, which count by the
+        side their paths were found on, as the edge diffraction's do. The ways with
+        edges in a row are not looked for here: a path on one gets none of the turns
+        :meth:`EdgeDiffraction._in_line` gives the edge diffraction's own paths over one
+        edge there.
 
-        Returns ``distance``, ``angle``, ``lit``, ``kl``, ``near``, ``cannot``, ``waves``
-        and ``leg_cosines`` as :meth:`EdgeDiffraction._term_core` gives them (the waves
-        with the sizes' shares), ``found`` (C, 3), each wave's specular path, and
-        ``counted`` (C, 3), which terms count (:meth:`EdgeDiffraction._count`)."""
+        Returns ``distance``, ``angle``, ``lit``, ``kl``, ``near``, ``cannot``,
+        ``cornered``, ``waves`` and ``leg_cosines`` as
+        :meth:`EdgeDiffraction._term_core` gives them (the waves with the sizes' shares),
+        ``found`` (C, 3), each wave's specular path, and ``counted`` (C, 3), which terms
+        count (:meth:`EdgeDiffraction._count`)."""
         d = self.d
         planes = chains["planes"]
         count = len(planes)
@@ -1300,10 +1386,12 @@ class EdgeFade:
         one = {"edge": chains["edge"], "kind": kind, "plane": plane}
 
         def tie_break(angle):
-            # Exactly on its boundary a wave is lit where its specular path was found; on
-            # the dark side of the incident wave's boundary _own_paths first drops that
-            # path where it is not the term's own (as EdgeDiffraction._single).
-            d._own_paths(listener, one, found, angle[:, 0] < -_ON_BOUNDARY)
+            # Exactly on its boundary a wave is lit where its specular path was found;
+            # without edge_paths, on the dark side of the incident wave's boundary
+            # _own_paths first drops that path where it is not the term's own (as
+            # EdgeDiffraction._single).
+            if not d.edge_paths:
+                d._own_paths(listener, one, found, angle[:, 0] < -_ON_BOUNDARY)
             return found >= 0
 
         none = np.zeros(0, dtype=np.int64)
@@ -1322,7 +1410,21 @@ class EdgeFade:
         sizes = self._own_sizes(chains, faces, points, before)
         out["waves"] = out["waves"] * sizes[:, :, :, None]
         out["found"] = found
-        out["counted"] = d._count((out["lit"],), (found,), near=out["near"], cannot=out["cannot"])
+        classed = None
+        if d.edge_paths:
+            classed = (
+                d._classed(
+                    listener, paths, chains["edge"], chains["phi_s"], planes, found, max_delay_s
+                ),
+            )
+        out["counted"] = d._count(
+            (out["lit"],),
+            (found,),
+            near=out["near"],
+            cannot=out["cannot"],
+            classed=classed,
+            as_found=out["cornered"],
+        )
         return out
 
     def _own_sizes(self, chains: dict, faces, points, before) -> np.ndarray:
@@ -1862,8 +1964,9 @@ class EdgeFade:
         TraceModel.size_from_order on, what the size of its surface leaves
         (:meth:`_pair_sizes`). Exactly on a boundary a wave is lit where the path over
         the other edge alone that it continues is there among ``singles``
-        (:meth:`_continued_singles`). None where no path is left at the ends of the
-        edges.
+        (:meth:`_continued_singles`); with edge_paths a term counts where those paths
+        have no more planes than the highest order (:meth:`EdgeDiffraction._within_top`).
+        None where no path is left at the ends of the edges.
 
         Returns per way (W) what _pair_waves gives (``rows``: the path of ``chains`` of
         each), with ``common`` taking the reflections' phases and ground factors; the
@@ -1914,8 +2017,16 @@ class EdgeFade:
             * common[:, None, None]
             * sizes[:, :, :, :, None]
         )
+        classed = None
+        if d.edge_paths:
+            # The paths over one edge alone that the geometric waves continue: off all
+            # the planes of the path, and off the wave's face.
+            classed = (d._within_top(np.sum(planes[rows] >= 0, axis=(1, 2))),) * 2
         out["counted"] = d._count(
-            (pair["lit1"], pair["lit2"]), (pair["has1"], pair["has2"]), exact=pair["exact"]
+            (pair["lit1"], pair["lit2"]),
+            (pair["has1"], pair["has2"]),
+            exact=pair["exact"],
+            classed=classed,
         )
         return out
 
