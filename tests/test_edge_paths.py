@@ -9,7 +9,11 @@ one, there or not, and over three on the way of each path over two; the bound of
 pressure a path over edges can carry, which every path the fade evaluates here is
 checked against; and the pieces of the paths over edges in the bands that add in
 energy: the fade's for a path are the edge diffraction's, and the edge diffraction keeps
-the waves they go to with each path it evaluates (EdgeDiffraction.chains)."""
+the waves they go to with each path it evaluates (EdgeDiffraction.chains). The switch for
+the paths over edges that count by their own boundaries (EarlyStage._edge_paths): it
+reaches both modules from the settings, with the highest order of the candidates; with
+it the paths over two edges fade out past the ends of their edges and count alike in
+both modules, and the level past the end of a screen in a row steps little."""
 
 from __future__ import annotations
 
@@ -27,7 +31,7 @@ from acoustic_spaces.engine.coherent import reflection_phases
 from acoustic_spaces.engine.diffraction import EdgeDiffraction, _subset, find_edges
 from acoustic_spaces.engine.edge_fade import EdgeFade
 from acoustic_spaces.engine.model import TraceModel, source_weights
-from acoustic_spaces.engine.simulate import simulate
+from acoustic_spaces.engine.simulate import early_paths, simulate
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "validation"))
 
@@ -1464,3 +1468,167 @@ def test_the_fade_s_pieces_of_a_path_over_edges_are_the_edge_diffraction_s(
         np.testing.assert_array_equal(again, rows)
         np.testing.assert_array_equal(waves, keys)
         np.testing.assert_array_equal(values, pressure)
+
+
+# -- the switch (edge_paths): the paths over edges counting by their own boundaries ----
+
+
+def test_the_edge_paths_switch_and_the_highest_order_reach_both_modules(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The switch for the paths over edges that count by their own boundaries
+    (EarlyStage._edge_paths, not part of the scene while they are built) is off by
+    default, on where a run's settings set it, and on in the settings made while the
+    environment variable ACOUSTIC_SPACES_EDGE_PATHS is "1". simulate() and early_paths()
+    give it to the edge diffraction and to the edge fade, with the highest order of the
+    early stage's candidates (3, its image sources up to max_order), which the fade
+    checks against its own. The fade refuses a switch other than its edge diffraction's,
+    and an order other than its own."""
+    seen, fades = [], []
+    terms = EdgeFade.terms
+
+    def keep(self, listener, paths, max_delay_s, bent=None):
+        seen.append((self.d.edge_paths, self.edge_paths, self.d.top, self.top))
+        fades.append((self, paths))
+        return terms(self, listener, paths, max_delay_s, bent)
+
+    monkeypatch.setattr(EdgeFade, "terms", keep)
+    quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, 0.62)
+    room = _rigid_room(tmp_path, "w_off", quads, SOURCE, LISTENER)
+    early = room.scene.simulation.early
+    assert early._edge_paths is False
+    simulate(room, threads=1)
+    early._edge_paths = True
+    simulate(room, threads=1)
+    monkeypatch.setenv("ACOUSTIC_SPACES_EDGE_PATHS", "1")
+    room = _rigid_room(tmp_path, "w_on", quads, SOURCE, LISTENER)
+    assert room.scene.simulation.early._edge_paths is True
+    early_paths(room, threads=1)
+    top = early.max_order
+    assert top == 3
+    assert seen == [(False, False, top, top)] + [(True, True, top, top)] * 2
+    fade, paths = fades[-1]
+    with pytest.raises(ValueError, match="edge_paths"):
+        EdgeFade(fade.d, [], edge_paths=False)
+    candidates = [seqs for k, seqs in sorted(fade.candidates.items()) if k]
+    assert EdgeFade(fade.d, candidates, top=top)._highest(paths) == top
+    with pytest.raises(AssertionError, match="highest order"):
+        EdgeFade(fade.d, candidates, top=top + 1)._highest(paths)
+
+
+def _counted_alike(got: dict) -> set:
+    """Each of the edge diffraction's paths over two edges (``got``, from
+    :func:`_pairs_captured`) is among the fade's with its waves bit for bit
+    (:func:`_each_ed_pair_is_the_fade_s`), and its terms count as the fade's, with the
+    paths over the other edge alone that its geometric waves continue there in both or
+    in neither; the pairs of edges."""
+    pairs = _each_ed_pair_is_the_fade_s(got)
+    d, terms = got["fade"].d, got["doubles"]["chains"]["terms"]
+    for out in got["ed"]:
+        lit, has = (out["lit1"], out["lit2"]), (out["has1"], out["has2"])
+        counted = d._count(lit, has, exact=out["exact"])
+        for w in range(len(out["e1"])):
+            pair = (int(out["e1"][w]), int(out["e2"][w]))
+            _, ways = _fade_pair(got, (pair, ((), (), ())))
+            way = ways[np.flatnonzero(out["rows"] == out["rows"][w]).tolist().index(w)]
+            for name in ("has1", "has2"):
+                np.testing.assert_array_equal(terms[name][way] >= 0, out[name][w] >= 0)
+            np.testing.assert_array_equal(terms["counted"][way], counted[w])
+    return pairs
+
+
+def test_with_edge_paths_the_paths_over_two_edges_count_alike_in_both_modules(
+    tmp_path: Path,
+) -> None:
+    """In the w scene with the screen's top at 0.62 m (second_order), with the switch on
+    (EarlyStage._edge_paths), each of the edge diffraction's paths over two edges counts
+    as the fade's: also those from the roof's edge at x = 0 to the screen's upright
+    ends, whose geometric wave at the roof's edge continues the path over the upright
+    end alone, which runs past the end's top. The edge diffraction finds that path
+    there now (EdgeDiffraction._alone), as the fade's paths over one edge have it; with
+    the switch off it does not, and those terms count otherwise (the fade's pieces of
+    them differ from the edge diffraction's, see
+    test_the_fade_s_pieces_of_a_path_over_edges_are_the_edge_diffraction_s)."""
+    quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, 0.62)
+    room = _rigid_room(tmp_path, "w", quads, SOURCE, LISTENER)
+    room.scene.simulation.early._edge_paths = True
+    got = _pairs_captured(room)
+    edges = got["fade"].edges
+    e0 = _edge(edges, 0.0, 0.0)
+    upright = np.flatnonzero((np.abs(edges.direction[:, 2]) > 0.999) & (edges.start[:, 0] > 9.0))
+    pairs = _counted_alike(got)
+    assert {(e0, int(end)) for end in upright} <= pairs
+    for out in got["ed"]:
+        to_end = (out["e1"] == e0) & np.isin(out["e2"], upright)
+        assert (out["has1"][to_end, 0] >= 0).all()
+
+
+def _screen_from(x: float, y: float) -> list:
+    """A screen in the plane x = ``x`` with its top at z = 0, from its end at y = ``y``
+    on towards +y."""
+    far = edge_diffraction.EXTENT
+    return [[(x, y, -far), (x, far, -far), (x, far, 0.0), (x, y, 0.0)]]
+
+
+def test_with_edge_paths_a_path_over_two_tops_goes_on_past_the_end_of_one(
+    tmp_path: Path,
+) -> None:
+    """A long screen and, 10 m behind it, one that ends at y = 0 (their tops at z = 0),
+    the source and the listener 0.1 m above the line of the tops, the way a millimetre
+    past that end (second_order). With the switch on (EarlyStage._edge_paths) the path
+    over the first top and then the second's is there, past the second's end within
+    the reach of that end's fade (EdgeDiffraction._pair_geometry), its geometric wave
+    at the first top continuing the path over the second top alone, which runs past
+    its end too, and it is the fade's, counting alike; with the switch off it is not
+    there."""
+    quads = edge_diffraction.screen_quads(0.0) + _screen_from(10.0, 0.0)
+    source, listener = (-10.0, -1e-3, 0.1), (15.0, -1e-3, 0.1)
+    found = {}
+    for on in (False, True):
+        room = _rigid_room(tmp_path, f"row_{on}", quads, source, listener)
+        room.scene.simulation.early._edge_paths = on
+        found[on] = got = _pairs_captured(room)
+    edges = got["fade"].edges
+    first, second = _edge(edges, 0.0, 0.0), _edge(edges, 10.0, 0.0)
+    assert edges.start[second, 1] == 0.0
+    assert (first, second) not in _each_ed_pair_is_the_fade_s(found[False])
+    assert (first, second) in _counted_alike(got)
+    out, w = _ed_pair(got, first, second)
+    assert out["has1"][w, 0] >= 0
+
+
+def test_with_edge_paths_the_level_past_the_end_of_a_screen_in_a_row_steps_little(
+    tmp_path: Path,
+) -> None:
+    """The screens of the test above, the way a millimetre either side of the second's
+    end, with the switch on (EarlyStage._edge_paths), in the whole early stage
+    (second_order, pressure up to 500 Hz). The path over both tops fades out past the
+    second's end, as the path over its top alone does: the level steps by 0.21 dB at
+    63 Hz and less above, most of it the step the paths over one edge leave there (0.13
+    dB at 63 Hz with first_order). With the switch off the path over two edges stops at
+    the end, and the level steps by 3.5 to 4.3 dB up to 1 kHz (docs/validation.md, Known
+    issues of the edge fade, Corners of edges). BTM (the direct sound, the three edges
+    and the paths over the first top and then the second's top or its upright end and
+    back, each edge over its own extent: validation/edge_diffraction.py's btm_first and
+    btm_second) is within 0.59 dB on either side, where with the switch off the level
+    is 1.4 to 2.7 dB off it."""
+    quads = edge_diffraction.screen_quads(0.0) + _screen_from(10.0, 0.0)
+    ends = np.array([[-10.0, 0.0, 0.1], [15.0, 0.0, 0.1]])
+
+    def level(shift: float, on: bool) -> np.ndarray:
+        simulation = {"early": {"diffraction": "second_order", "coherent_max_band_hz": 500}}
+        source, listener = ends + [0.0, shift, 0.0]
+        name = f"row_{shift}_{on}"
+        room = edge_diffraction._room(tmp_path, name, quads, source, listener, simulation)
+        room.scene.simulation.early._edge_paths = on
+        return edge_diffraction.whole_early_stage(room)
+
+    outside, inside = level(-1e-3, True), level(1e-3, True)
+    np.testing.assert_allclose(inside, outside, atol=0.25)
+    assert 0.15 < inside[0] - outside[0] < 0.25
+    btm_outside = [-5.885, -6.487, -6.646, -6.727, -6.580, -6.358, -5.617, -4.735]
+    btm_inside = [-5.862, -6.465, -6.624, -6.710, -6.568, -6.356, -5.624, -4.753]
+    np.testing.assert_allclose(outside, btm_outside, atol=0.65)
+    np.testing.assert_allclose(inside, btm_inside, atol=0.65)
+    step = level(1e-3, False) - level(-1e-3, False)
+    assert step[:5].min() > 3.0, step

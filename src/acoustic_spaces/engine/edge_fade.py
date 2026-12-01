@@ -206,10 +206,26 @@ class EdgeFade:
     (see the module notes), for any number of listeners. ``candidates`` are the plane
     sequences the early stage tests at each listener (as
     :func:`~acoustic_spaces.engine.early.find_paths` takes them); those not found there
-    may still be found past an edge."""
+    may still be found past an edge. ``top``, where given, is the highest order of
+    ``candidates`` as the simulation gives it to both modules: :meth:`terms` raises
+    AssertionError where its own (that of the candidates and of the paths found)
+    differs. ``edge_paths`` is
+    ``diffraction``'s (:class:`~acoustic_spaces.engine.diffraction.EdgeDiffraction`),
+    whose cores the paths over edges here take; None takes it from there, and another
+    value raises ValueError."""
 
-    def __init__(self, diffraction: EdgeDiffraction, candidates: list[np.ndarray]) -> None:
+    def __init__(
+        self,
+        diffraction: EdgeDiffraction,
+        candidates: list[np.ndarray],
+        top: int | None = None,
+        edge_paths: bool | None = None,
+    ) -> None:
+        if edge_paths is not None and bool(edge_paths) != diffraction.edge_paths:
+            raise ValueError("the edge fade takes edge_paths as its edge diffraction does")
         self.d = diffraction
+        self.edge_paths = diffraction.edge_paths
+        self.top = None if top is None else int(top)
         self.model = diffraction.model
         self.edges = diffraction.edges
         self.candidates = {0: np.zeros((1, 0), dtype=np.int64)}  # the direct sound
@@ -853,7 +869,7 @@ class EdgeFade:
             unheard = self.d.unheard
             more = [unheard[1]] if unheard is not None and unheard[0] is bent else []
             self._bent = self._bent_index(bent, *more)
-        top = max([int(paths.order.max()) if len(paths) else 0, *self.candidates])
+        top = self._highest(paths)
         self._top = top
         groups = []
         for k in range(top + 1):
@@ -964,6 +980,14 @@ class EdgeFade:
         )
         return EarlyReflections.concatenate([paths, added], paths.energy.shape[1])
 
+    def _highest(self, paths: EarlyReflections) -> int:
+        """The highest order of the candidates and of ``paths`` (the specular paths found);
+        AssertionError where it is not the ``top`` this was given."""
+        top = max([int(paths.order.max()) if len(paths) else 0, *self.candidates])
+        if self.top is not None and top != self.top:
+            raise AssertionError(f"the highest order is {top}, the simulation's {self.top}")
+        return top
+
     def _floor(self, listener) -> float:
         """The least energy of the paths over edges :meth:`join` keeps at ``listener``:
         :data:`MIN_RELATIVE_ENERGY` of the direct sound in free field (as the edge
@@ -1031,7 +1055,7 @@ class EdgeFade:
         (:meth:`_found`) and the others that can be by ``max_delay_s``, whatever stops
         them (:meth:`_missed` without ``explained``); as (order, paths) for each order
         with some, the found ones of each order first."""
-        top = max([int(paths.order.max()) if len(paths) else 0, *self.candidates])
+        top = self._highest(paths)
         groups = []
         for k in range(top + 1):
             groups.append((k, self._found(paths, k)))

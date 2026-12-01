@@ -49,6 +49,7 @@ import contextvars
 import difflib
 import functools
 import math
+import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, get_args
@@ -3571,6 +3572,18 @@ class EarlyStage(_Model):
             "their place when it runs up to this band or higher"
         ),
     )
+    # Whether the paths over edges count by their own boundaries, each in its own
+    # geometry (EdgeDiffraction's and EdgeFade's ``edge_paths``): off, unless set on
+    # these settings or the environment variable _EDGE_PATHS_ENV is "1" when they are
+    # made. Not part of the scene: a switch while those paths are built.
+    _edge_paths: bool = PrivateAttr(
+        default_factory=lambda: os.environ.get(_EDGE_PATHS_ENV, "") == "1"
+    )
+
+
+#: The environment variable that turns EarlyStage._edge_paths on ("1") in the settings
+#: made while it is set.
+_EDGE_PATHS_ENV = "ACOUSTIC_SPACES_EDGE_PATHS"
 
 
 class LateStage(_Model):

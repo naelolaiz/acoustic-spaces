@@ -282,6 +282,7 @@ class _Edges:
         candidates: list[np.ndarray] | None = None,
         rows: str = "edges",
         max_order: int = 1,
+        edge_paths: bool = False,
     ) -> _Diffraction | None:
         """Diffraction of the sound of source ``name`` at ``source``, coherent in the
         lowest ``coherent`` bands, with paths that reflect on both sides of an edge when
@@ -292,7 +293,9 @@ class _Edges:
         (:mod:`~acoustic_spaces.engine.edge_fade`); with ``rows`` "solver" and early
         paths up to ``max_order``, the solver for whole rows where it stands for the
         paths over barriers and buildings (:mod:`~acoustic_spaces.engine.row_paths`).
-        None when off or when there is nothing to bend over."""
+        None when off or when there is nothing to bend over. The edge diffraction and
+        the edge fade take ``edge_paths`` (the settings' EarlyStage._edge_paths) and the
+        highest order of the candidates."""
         if mode == "none":
             return None
         if self._edges is None:
@@ -304,6 +307,11 @@ class _Edges:
             "orientation": orientation,
             "coherent": coherent,
         }
+        # The highest order of the plane sequences the early stage tests, 0 for the direct
+        # sound alone; None without them.
+        top = None
+        if candidates is not None:
+            top = max([seqs.shape[1] for seqs in candidates if len(seqs)], default=0)
         at_edges = None
         if len(self._edges):
             at_edges = EdgeDiffraction(
@@ -313,6 +321,8 @@ class _Edges:
                 edges=self._edges,
                 both_sides=both_sides,
                 threads=threads,
+                top=top,
+                edge_paths=edge_paths,
                 **settings,
             )
         crests = CrestDiffraction.of(self.model, source, **settings)
@@ -320,7 +330,7 @@ class _Edges:
             return None
         fade = None
         if at_edges is not None and candidates is not None:
-            fade = EdgeFade(at_edges, candidates)
+            fade = EdgeFade(at_edges, candidates, top=top, edge_paths=edge_paths)
         whole = None
         if at_edges is not None:
             whole = RowPaths.of(self.model, source, rows, max_order, edges=self._edges, **settings)
@@ -442,6 +452,7 @@ def early_paths(
             candidates=candidates,
             rows=cfg.rows,
             max_order=order,
+            edge_paths=cfg._edge_paths,
         )
         if found is not None:
             paths = found.apply(target, paths, cutoff)
@@ -784,6 +795,7 @@ def simulate(
             candidates=candidates,
             rows=early_cfg.rows,
             max_order=early_cfg.max_order,
+            edge_paths=early_cfg._edge_paths,
         )
         if diffraction is not None:
             whole = "" if diffraction.rows is None else ", whole rows by the solver"

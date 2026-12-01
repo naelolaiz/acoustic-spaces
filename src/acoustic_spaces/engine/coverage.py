@@ -1018,6 +1018,7 @@ def _trace_part(
         both_sides=sim.early.diffraction_reflections == "both_sides",
         threads=threads,
         candidates=candidates,
+        edge_paths=sim.early._edge_paths,
     )
     found, straight = [], []
     diffracted = 0
