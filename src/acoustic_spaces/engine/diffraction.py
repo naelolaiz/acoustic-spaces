@@ -102,7 +102,7 @@ from acoustic_spaces.engine.early import (
     _mirrors,
     _over,
 )
-from acoustic_spaces.engine.edge_paths import _packed, chain_keys
+from acoustic_spaces.engine.edge_paths import _backwards, _packed, chain_keys
 from acoustic_spaces.engine.model import MAX_CROSSINGS, TraceModel, source_weights
 from acoustic_spaces.geometry.cells import _components
 from acoustic_spaces.geometry.outdoor import ON_GROUND_M, on_ground
@@ -1424,7 +1424,8 @@ class EdgeDiffraction:
         #: little to be among the paths it returned: "single" (over one edge) and
         #: "double" (over two) where it has some, each as :meth:`_chain_record` gives
         #: them, with ``path``, the row of each among the paths returned (-1 where it is
-        #: not); None where the model has no edges.
+        #: not); and "tried", the paths over one edge it tried, there or not (its own
+        #: enumeration, :meth:`_combos`); None where the model has no edges.
         self.chains: dict | None = None
         self.size = float(np.ptp(model.room.mesh.vertices, axis=0).max()) or 1.0
         self.offset = ray_offset(self.size)
@@ -1573,13 +1574,14 @@ class EdgeDiffraction:
         shadows are added. In the bands where the paths add in energy, the waves of
         their terms (:mod:`~acoustic_spaces.engine.clusters`) are kept in
         :attr:`ledger` with the paths returned, for the edge fade to add to; and every
-        path over edges evaluated, with its key and waves, in :attr:`chains`."""
+        path over edges evaluated, with its key and waves, and the paths over one edge
+        tried, in :attr:`chains`."""
         listener = np.asarray(listener, dtype=float)
         self.ledger = self.unheard = self.chains = None
         if len(self.edges) == 0:
             return paths
         self.chains = {}
-        combos = self._combos(listener, max_delay_s)
+        combos = self._combos(listener, max_delay_s, self.chains)
         left_out = None
         if combos is not None:
             combos, left_out = self._in_front(listener, paths, combos)
@@ -1867,9 +1869,11 @@ class EdgeDiffraction:
             cornered[rows] = end
         return start, along, cornered
 
-    def _combos(self, listener: np.ndarray, max_delay_s: float):
+    def _combos(self, listener: np.ndarray, max_delay_s: float, chains: dict | None = None):
         """Source and listener sides of every edge whose shortest path over the edge
-        touches it and is unobstructed."""
+        touches it and is unobstructed. With ``chains`` (a dict), the paths over one edge
+        it tries, unobstructed or not, go there as "tried": ``edge`` (C,) and ``planes``
+        (C, 2, 1), the plane each reflects off before the edge and after it, or -1."""
         edges = self.edges
         edge, side, t_s, rho_s, phi_s = self._source_side
         tolerance = _TOLERANCE * self.size
@@ -1973,6 +1977,12 @@ class EdgeDiffraction:
         (edge, src, rcv, plane, kind, plane2, phi_s, phi_r, rho_s, t_k, r1, r2) = (
             np.concatenate([p[i] for p in parts]) for i in range(12)
         )
+        if chains is not None:
+            # Kind 1 reflects before the edge, 2 after it, 3 both (plane, then plane2).
+            tried = np.full((len(edge), 2, 1), -1, dtype=np.int64)
+            tried[:, 0, 0] = np.where((kind == 1) | (kind == 3), plane, -1)
+            tried[:, 1, 0] = np.where(kind == 2, plane, np.where(kind == 3, plane2, -1))
+            chains["tried"] = {"edge": edge, "planes": tried}
         if len(edge) == 0:
             return None
         # A path that touches the line of its edge within the tolerance of an end
@@ -2377,6 +2387,21 @@ class EdgeDiffraction:
         )  # (C, B)
         return np.sqrt(weight * np.exp(-np.outer(distance, self.air)) / (4.0 * np.pi))
 
+    def _faces_kept(self, amplitude, faces) -> None:
+        """Multiply into ``amplitude`` (C, B), in place, what each reflection off
+        ``faces`` (C, m; -1 for none), in turn, keeps of the pressure: what its face
+        neither absorbs nor scatters; all of it where the face has a reflection factor of
+        its own (a ground or a face impedance), which the path takes on its way."""
+        model = self.model
+        for place in range(faces.shape[1]):
+            on_plane = faces[:, place] >= 0
+            if on_plane.any():
+                face = faces[on_plane, place]
+                kept = 1.0 - model.absorption[face]
+                if model.face_impedance is not None or model.ground_part is not None:
+                    kept[model.factor_faces(face)] = 1.0
+                amplitude[on_plane] *= np.sqrt(kept * (1.0 - model.scattering[face]))
+
     def _term_core(
         self,
         edge,
@@ -2492,15 +2517,9 @@ class EdgeDiffraction:
         first = np.where((before > 0)[:, None], bounces[:, 0], point)
         amplitude = radiated(first, r1, distance)  # (C, B)
         amplitude /= np.sqrt(r1 * r2 * distance)[:, None]
-        # The reflections on the way, in turn from the source.
-        for place in range(m):
-            on_plane = faces[:, place] >= 0
-            if on_plane.any():
-                face = faces[on_plane, place]
-                kept = 1.0 - model.absorption[face]
-                if model.face_impedance is not None or model.ground_part is not None:
-                    kept[model.factor_faces(face)] = 1.0  # their reflection factor comes below
-                amplitude[on_plane] *= np.sqrt(kept * (1.0 - model.scattering[face]))
+        # The reflections on the way, in turn from the source; a reflection factor of
+        # their own comes below.
+        self._faces_kept(amplitude, faces)
         common = (
             amplitude[:, :, None]
             * wedge_prefactor(n[:, None, None], k, sin_beta[:, None, None])
@@ -2930,10 +2949,7 @@ class EdgeDiffraction:
         rows_found, at = np.unique(found[hit], return_inverse=True)
         sequence, carries = _sequences(model, paths, rows_found, width)
         sequences[hit], with_faces[hit] = sequence[at.reshape(-1)], carries[at.reshape(-1)]
-        n = edges.wedge[edge]
-        front = np.column_stack(
-            [np.ones(count, dtype=bool), phi_s < np.pi, phi_s > (n - 1.0) * np.pi]
-        )
+        front = _in_front_of_faces(edges.wedge[edge], phi_s)
         if along is not None:
             wave = (np.arange(count)[:, None], np.where(along, 0, np.arange(3)))
             sequences, order, image, with_faces = (
@@ -2977,10 +2993,8 @@ class EdgeDiffraction:
             for j in range(3):
                 sequence = _packed(np.hstack([before, face1[i], between, face2[j], after]))
                 sequences[:, i, j], image[:, i, j] = sequence, _mirrored(model, source, sequence)
-        yes = np.ones(count, dtype=bool)
-        n1, n2 = edges.wedge[e1], edges.wedge[e2]
-        front1 = np.column_stack([yes, phi_s1 < np.pi, phi_s1 > (n1 - 1.0) * np.pi])
-        front2 = np.column_stack([yes, phi_12 < np.pi, phi_12 > (n2 - 1.0) * np.pi])
+        front1 = _in_front_of_faces(edges.wedge[e1], phi_s1)
+        front2 = _in_front_of_faces(edges.wedge[e2], phi_12)
         geometric = (
             sequences,
             np.sum(sequences >= 0, axis=3),
@@ -3362,8 +3376,8 @@ class EdgeDiffraction:
         ``second`` (W, 3, B, M) and what all their terms share, ``common`` (W, B, M); and
         ``exact`` (W,), the incident wave on its boundary where the path runs along a
         face; ``rows`` (W,), the path of ``pair`` of each way. Per path (C): its first
-        edge ``out_e1``, its points ``out_p1`` and ``out_p2``, its length
-        ``out_distance`` and its path of ``pair``, ``out_rows``."""
+        edge ``out_e1``, its points ``out_p1`` and ``out_p2`` and its length
+        ``out_distance``."""
         model, edges = self.model, self.edges
         tolerance = _TOLERANCE * self.size
         e1, e2, d1, d2 = pair["e1"], pair["e2"], pair["d1"], pair["d2"]
@@ -3669,7 +3683,6 @@ class EdgeDiffraction:
             "out_p1": out_p1,
             "out_p2": out_p2,
             "out_distance": out_distance,
-            "out_rows": sel,
         }
 
     def _along_faces(self, factors1, factors2, e1, e2, leave, graze, distance) -> np.ndarray:
@@ -3737,15 +3750,15 @@ class EdgeDiffraction:
 
         # The source's wave reaches the second edge, or its reflection off a face of the
         # first does (the source in front of that face).
+        front = _in_front_of_faces(n[e1], phi_1, leave)
         has1[:, 0] = find(e2, 0, -1)
-        has1[:, 1] = np.where((phi_1 < np.pi) & ~leave[:, 0], find(e2, 1, plane[e1, 0]), -1)
-        front_n = (phi_1 > (n[e1] - 1.0) * np.pi) & ~leave[:, 1]
-        has1[:, 2] = np.where(front_n, find(e2, 1, plane[e1, 1]), -1)
+        has1[:, 1] = np.where(front[:, 1], find(e2, 1, plane[e1, 0]), -1)
+        has1[:, 2] = np.where(front[:, 2], find(e2, 1, plane[e1, 1]), -1)
         # The first edge's wave reaches the listener, or off a face of the second.
+        front = _in_front_of_faces(n[e2], phi_2, graze)
         has2[:, 0] = find(e1, 0, -1)
-        has2[:, 1] = np.where((phi_2 < np.pi) & ~graze[:, 0], find(e1, 2, plane[e2, 0]), -1)
-        front_n = (phi_2 > (n[e2] - 1.0) * np.pi) & ~graze[:, 1]
-        has2[:, 2] = np.where(front_n, find(e1, 2, plane[e2, 1]), -1)
+        has2[:, 1] = np.where(front[:, 1], find(e1, 2, plane[e2, 0]), -1)
+        has2[:, 2] = np.where(front[:, 2], find(e1, 2, plane[e2, 1]), -1)
         return has1, has2
 
     def _edge_pairs(self) -> np.ndarray:
@@ -3855,10 +3868,7 @@ class EdgeDiffraction:
                 )
         # A reflection off a face needs the wave to come from in front of it: on a free
         # edge both faces' images are the same point, and only one side is in front.
-        n = edges.wedge[c["edge"]]
-        front = np.column_stack(
-            [np.ones(count, dtype=bool), c["phi_s"] < np.pi, c["phi_s"] > (n - 1.0) * np.pi]
-        )
+        front = _in_front_of_faces(edges.wedge[c["edge"]], c["phi_s"])
         return np.where(front, out, -1), points, reflections
 
     def _own_paths(self, listener, c: dict, found, dark) -> None:
@@ -4183,6 +4193,20 @@ def _wave_planes(model: TraceModel, c: dict, face_plane: np.ndarray | None = Non
     return np.sort(out, axis=1)
 
 
+def _in_front_of_faces(n, phi, along=None) -> np.ndarray:
+    """(C, 3) whether each wave of the paths over edges with wedges ``n`` (C,), for the
+    wave that comes to the edge from ``phi`` (C,) round it from face 0, can be there:
+    the incident wave always, the reflection off face 0 where that wave comes from in
+    front of face 0 and the one off face n where it comes from in front of face n (on a
+    free edge both faces' images are one point, and only one side is in front); with
+    ``along`` (C, 2), not off a face the path runs along."""
+    phi = np.asarray(phi, dtype=float)
+    out = np.column_stack([np.ones(len(phi), dtype=bool), phi < np.pi, phi > (n - 1.0) * np.pi])
+    if along is not None:
+        out[:, 1:] &= ~along
+    return out
+
+
 def _reflections_of(c: dict) -> dict:
     """The reflections of each of the paths over one edge ``c``
     (:meth:`EdgeDiffraction._combos`) before its edge and after it, as the edge fade's
@@ -4203,15 +4227,6 @@ def _reflections_of(c: dict) -> dict:
         faces[rows, side, 0] = c[face][rows]
         points[rows, side, 0] = c[point][rows]
     return {"planes": planes, "faces": faces, "points": points}
-
-
-def _backwards(runs: np.ndarray) -> np.ndarray:
-    """(n, m) the planes of each of ``runs`` (n, m; -1 for no plane there) from the last
-    to the first, -1 after them: as a path's planes after its last edge mirror the
-    listener in turn."""
-    runs = _packed(np.asarray(runs, dtype=np.int64))
-    at = np.sum(runs >= 0, axis=1)[:, None] - 1 - np.arange(runs.shape[1])
-    return np.where(at >= 0, np.take_along_axis(runs, np.maximum(at, 0), axis=1), -1)
 
 
 def _sequences(

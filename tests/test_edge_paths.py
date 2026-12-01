@@ -24,9 +24,9 @@ from acoustic_spaces import Room, Scene
 from acoustic_spaces.engine import edge_fade, edge_paths
 from acoustic_spaces.engine.clusters import Clusters
 from acoustic_spaces.engine.coherent import reflection_phases
-from acoustic_spaces.engine.diffraction import EdgeDiffraction, find_edges
+from acoustic_spaces.engine.diffraction import EdgeDiffraction, _subset, find_edges
 from acoustic_spaces.engine.edge_fade import EdgeFade
-from acoustic_spaces.engine.model import TraceModel
+from acoustic_spaces.engine.model import TraceModel, source_weights
 from acoustic_spaces.engine.simulate import simulate
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "validation"))
@@ -346,9 +346,10 @@ def _absorbing_room(
 def _captured(room: Room) -> dict:
     """What the simulation of ``room`` (one source, one listener) has as the edge fade's
     terms are asked for: the fade (``fade``), the specular paths (``paths``), the fade's
-    paths over one edge (``singles``, EdgeFade._singles), the rows of the edge
-    diffraction's paths over one edge that EdgeDiffraction._combos keeps (``combos``)
-    and what EdgeDiffraction._single gives for them (``single``)."""
+    paths over one edge (``singles``, EdgeFade._singles) at the listener
+    (``listener``), the rows of the edge diffraction's paths over one edge that
+    EdgeDiffraction._combos keeps (``combos``) and what EdgeDiffraction._single gives
+    for them (``single``)."""
     got: dict = {}
     in_front, single, terms = EdgeDiffraction._in_front, EdgeDiffraction._single, EdgeFade.terms
 
@@ -361,8 +362,8 @@ def _captured(room: Room) -> dict:
         return got["single"]
 
     def keep_singles(self, listener, paths, max_delay_s, bent=None):
-        got.update(fade=self, paths=paths)
-        got["singles"] = self._singles(np.asarray(listener, dtype=float), paths, max_delay_s)
+        got.update(fade=self, paths=paths, listener=np.asarray(listener, dtype=float))
+        got["singles"] = self._singles(got["listener"], paths, max_delay_s)
         return terms(self, listener, paths, max_delay_s, bent)
 
     with pytest.MonkeyPatch.context() as patch:
@@ -429,6 +430,51 @@ def test_the_fade_s_paths_over_one_edge_are_the_edge_diffraction_s(
     assert (1, 0, 0) in seen
     if mode != "direct":
         assert {(1, 1, 0), (1, 0, 1)} <= seen, seen
+
+
+def test_a_path_over_a_low_screen_off_the_floor_after_it_counts_as_the_edge_diffraction_s(
+    tmp_path: Path,
+) -> None:
+    """A floor with a screen 0.3 m high on it 20 m from the source, the source and the
+    listener 2 m above the floor and 30 m apart (first_order): the path over the
+    screen's top that reflects off the floor after it is on the dark side of its
+    incident wave's boundary, and that wave's specular path, off the floor, is found;
+    but it reflects before the screen, and is the incident wave of the path that
+    reflects off the floor before the top (EdgeDiffraction._own_paths). The fade's path
+    with that key drops it too, as the edge diffraction's does, so its terms count as
+    the edge diffraction's: so do those of all the edge diffraction's paths over one
+    edge there, with its waves, bit for bit."""
+    floor = [[(-60.0, -300.0, 0.0), (60.0, -300.0, 0.0), (60.0, 300.0, 0.0), (-60.0, 300.0, 0.0)]]
+    screen = [[(20.0, -300.0, 0.0), (20.0, 300.0, 0.0), (20.0, 300.0, 0.3), (20.0, -300.0, 0.3)]]
+    room = _grouped_room(
+        tmp_path,
+        "floor",
+        [("hard", floor + screen)],
+        "first_order",
+        {"position": [0.0, 0.0, 2.0]},
+        (30.0, 0.0, 2.0),
+    )
+    got = _captured(room)
+    fade, chains = got["fade"], got["singles"]["chains"]
+    terms, single = chains["terms"], got["single"]
+    keys = _chain_keys(chains)
+    index = {key: i for i, key in enumerate(keys)}
+    at = {int(i): j for j, i in enumerate(terms["chain"])}
+    in_line = set(single["in_line"].tolist())
+    theirs = _combo_keys(fade.model, fade.edges, single["c"])
+    for r, key in enumerate(theirs):
+        if r in in_line:
+            continue
+        j = at[index[key]]
+        np.testing.assert_array_equal(terms["waves"][j], single["waves"][r], err_msg=str(key))
+        np.testing.assert_array_equal(terms["counted"][j], single["counted"][r], err_msg=str(key))
+    key = ((_edge(fade.edges, 20.0, 0.3),), ((), (_plane(fade.model, 2, 0.0),)))
+    i = index[key]
+    assert single["counted"][theirs.index(key)].all()
+    assert terms["found"][at[i], 0] < 0
+    arrays = {name: value for name, value in chains.items() if isinstance(value, np.ndarray)}
+    lower = fade._lower_paths(got["listener"], got["paths"], _subset(arrays, np.array([i])))
+    assert lower[0, 0] >= 0
 
 
 def _jump(rooms: list, keys: list, planes, column: int) -> np.ndarray:
@@ -859,6 +905,187 @@ def test_the_paths_over_three_edges_are_found_on_the_way_of_each_path_over_two(
     assert (check["face_plane"] < 0).all() and check["ok"].all()
 
 
+def _archway_room(swapped: bool) -> Room:
+    """The archway example in first_order (its late part cut short) with the singer and
+    the listener 'behind the wall' at (7.6, 6.135, 1.2), or the two swapped."""
+    scene = Scene.from_yaml(EXAMPLES / "archway" / "scene.yaml")
+    simulation = scene.simulation
+    simulation = simulation.model_copy(
+        update={
+            "early": simulation.early.model_copy(update={"diffraction": "first_order"}),
+            "late": simulation.late.model_copy(update={"rays": 1000, "batches": 1}),
+            "seed": 1,
+        }
+    )
+    singer = next(item for item in scene.sources if item.name == "singer")
+    behind = next(item for item in scene.listeners if item.name == "behind the wall")
+    behind = behind.model_copy(update={"position": (7.6, 6.135, 1.2)})
+    if swapped:
+        singer, behind = (
+            singer.model_copy(update={"position": tuple(behind.position)}),
+            behind.model_copy(update={"position": tuple(singer.position)}),
+        )
+    scene = scene.model_copy(
+        update={"simulation": simulation, "sources": [singer], "listeners": [behind]}
+    )
+    return Room.from_scene(scene)
+
+
+@pytest.fixture(scope="module")
+def archway() -> dict:
+    """What :func:`_pairs_captured` has in the archway example (:func:`_archway_room`)
+    the right way round ("forward") and with the singer and the listener swapped
+    ("swapped"), every path the fade evaluates checked against its bound."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(edge_fade, "CHECK_BOUND", True)
+        return {
+            "forward": _pairs_captured(_archway_room(False)),
+            "swapped": _pairs_captured(_archway_room(True)),
+        }
+
+
+def _run_planes(fade: EdgeFade, planes: np.ndarray, run: int) -> tuple:
+    """The geometric planes of run ``run`` of a chain off ``planes`` (n + 1, m), in the
+    order it reflects off them."""
+    return tuple(p for p in fade._geometric(planes[run]).tolist() if p >= 0)
+
+
+def test_a_path_over_an_edge_is_there_in_the_order_of_reflections_its_own_path_takes(
+    archway: dict,
+) -> None:
+    """Reflections off two perpendicular planes give one image in either order, and a
+    path over an edge that reflects off both after it has one key for both orders; but
+    its own path, the line unfolded from the edge, meets the planes in one order only.
+    In the archway example the singer's path off the wall (y = 8) and then the ground
+    (z = 0) gives, at its leg before them, the fade's path over the arch's edge, then
+    off the wall and the ground. That path is not there in that order; it is in the
+    other (EdgeFade._other_ways), off the ground first and then the wall, with its
+    reflection points on faces of the two planes. So are paths over two edges with the
+    two planes after them, in the order their own paths take."""
+    got = archway["forward"]
+    fade, singles = got["fade"], got["singles"]
+    chains, d = singles["chains"], got["fade"].d
+    ground, wall = _plane(fade.model, 2, 0.0), _plane(fade.model, 1, 8.0)
+    both = tuple(sorted((ground, wall)))
+    # The candidate paths, numbered as EdgeFade._table numbers them.
+    planes = [go["planes"] for _, go in got["candidates"]]
+    width = max(p.shape[1] for p in planes)
+    planes = np.concatenate(
+        [np.pad(p, ((0, 0), (0, width - p.shape[1])), constant_values=-1) for p in planes]
+    )
+    found = 0
+    for i, key in enumerate(_keys_of(chains)):
+        if key[1] != ((), both) or not chains["exists"][i]:
+            continue
+        found += 1
+        # Off the ground first, at z = 0, then off the wall at y = 8, on their faces.
+        assert _run_planes(fade, chains["planes"][i], 1) == (ground, wall)
+        reflected, faces = chains["reflected"][i, 1], chains["faces"][i, 1]
+        assert abs(reflected[0, 2]) < 1e-9 and abs(reflected[1, 1] - 8.0) < 1e-9
+        on = fade.model.geometric_plane[fade.model.face_plane[faces[:2]]]
+        assert on.tolist() == [ground, wall]
+        # The other order is not there, and a candidate path gives it.
+        other = chains["planes"][i : i + 1].copy()
+        other[0, 1, :2] = other[0, 1, 1::-1]
+        point = chains["point"][i : i + 1]
+        ends = np.stack([d.source[None], point, got["listener"][None]], axis=1)
+        clear, _, _ = d._chain_clear(
+            ends, other, chains["edge"][[i], None], chains["t_k"][[i], None]
+        )
+        assert not clear[0]
+        paths = planes[singles["path"][singles["number"] == i]]
+        given = [[p for p in fade._geometric(row).tolist() if p in both] for row in paths]
+        assert [wall, ground] in given
+    assert found >= 2
+    doubles = got["doubles"]["chains"]
+    own = 0
+    for i, key in enumerate(_keys_of(doubles)):
+        runs = [run for run, planes in enumerate(key[1]) if planes == both]
+        if not runs or not doubles["exists"][i]:
+            continue
+        (run,) = runs
+        order = _run_planes(fade, doubles["planes"][i], run)
+        faces = doubles["geometry"]["faces"][i, run, :2]
+        on = fade.model.geometric_plane[fade.model.face_plane[faces]]
+        assert on.tolist() == list(order)
+        own += order != both
+    assert own >= 2
+
+
+@pytest.mark.parametrize("scene", ["w", "archway"])
+def test_the_fade_s_paths_over_edges_there_have_the_reversed_keys_swapped(
+    tmp_path: Path, archway: dict, scene: str
+) -> None:
+    """With the source and the listener swapped, the fade's paths over one edge and over
+    two that are there (EdgeFade._singles, _doubles), among those it finds both ways
+    round, have the reversed keys of those there the right way round: in the w scene
+    with the screen's top at 0.62 m, where all those there are found both ways round,
+    and in the archway example, whose candidate specular paths from the singer and from
+    the listener differ, and where some reflect off two perpendicular planes in a row."""
+    if scene == "w":
+        quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, 0.62)
+        runs = [
+            _pairs_captured(_rigid_room(tmp_path, name, quads, *ends))
+            for name, ends in (("w", (SOURCE, LISTENER)), ("w_swapped", (LISTENER, SOURCE)))
+        ]
+    else:
+        runs = [archway["forward"], archway["swapped"]]
+    model = runs[0]["fade"].model
+    perpendicular = 0
+    for name in ("singles", "doubles"):
+        found = []
+        for back, got in enumerate(runs):
+            chains = got[name]["chains"]
+            keys = dict(chains["key"], ok=np.ones(len(chains["planes"]), dtype=bool))
+            keys["face_plane"] = np.full(keys["edges"].shape, -1)
+            if back:
+                keys = edge_paths.reversed_keys(model, keys)
+            every = edge_paths.key_tuples(keys)
+            there = {k for k, ok in zip(every, chains["exists"], strict=True) if ok}
+            found.append((set(every), there))
+        (forward, there), (swapped, there_swapped) = found
+        both = forward & swapped
+        assert there & both == there_swapped & both
+        if scene == "w":
+            assert there == there_swapped
+        perpendicular += sum(any(len(run) > 1 for run in key[1]) for key in there & both)
+    assert perpendicular > 0
+
+
+def test_the_paths_over_two_edges_on_the_way_of_each_path_over_one_are_found(
+    archway: dict,
+) -> None:
+    """Every path over two edges on the way of each path over one edge the edge
+    diffraction tries (EdgeDiffraction.chains' "tried", there or not; its own
+    enumeration) is among the fade's paths over two edges, as is every one on the way
+    of each of the fade's paths over one edge, in each order of its reflections that
+    the fade tries (EdgeFade._on_tried_ways, _on_own_way). In the archway example some
+    of those the edge diffraction tries are not among the fade's, and some paths over
+    two edges only their ways give are there."""
+    got = archway["forward"]
+    fade, singles, doubles = got["fade"], got["singles"]["chains"], got["doubles"]
+    have = set(_keys_of(doubles["chains"]))
+    tried = fade.d.chains["tried"]
+    count = len(singles["planes"])
+    ways = [
+        (tried["edge"][:, None], tried["planes"]),
+        (
+            singles["edge"][np.concatenate([np.arange(count), singles["orders"]["chain"]]), None],
+            np.concatenate([singles["planes"], singles["orders"]["planes"]]),
+        ),
+    ]
+    for edges, planes in ways:
+        for part in fade._on_own_way(edges, planes, got["listener"], got["max_delay_s"]):
+            keys = edge_paths.chain_keys(fade.model, fade.edges, part["edges"], part["planes"])
+            keys["ok"] &= np.all(keys["face_plane"] < 0, axis=1)
+            assert set(edge_paths.key_tuples(keys)) - {None} <= have
+    theirs = edge_paths.chain_keys(fade.model, fade.edges, tried["edge"][:, None], tried["planes"])
+    among = dict(singles["key"], ok=np.ones(count, dtype=bool))
+    assert (edge_paths.find(theirs, among) < 0).any()
+    chains = doubles["chains"]
+    assert ((chains["tried"] >= 0) & chains["exists"]).any()
+
+
 def _free_field(fade: EdgeFade, length: np.ndarray) -> np.ndarray:
     """(C, B) the free-field pressure over ``length`` (C,) of the fade's source in its
     loudest direction, with the air: the first-order pattern's on its axis, or 1."""
@@ -940,6 +1167,51 @@ def test_a_path_over_edges_is_evaluated_where_its_bound_reaches_the_floor(
         assert length[kept].max() < length[~kept].min()
         evaluated = np.unique(chains["terms"]["chain"])
         np.testing.assert_array_equal(evaluated, np.flatnonzero(chains["exists"] & kept))
+
+
+def test_a_path_over_an_edge_from_an_array_near_it_is_within_its_bound(tmp_path: Path) -> None:
+    """A line array whose sound near it is added up element by element (the concert
+    stage's main array, near_field) 1.5 m under a thin screen's top, the listener 6 m
+    above the top (first_order): near the array its weight is larger than its pattern's
+    largest, and the fade's path over the top carries 1.5 times the bound from that at
+    63 Hz. The bound takes the elements' pressures added in phase at the distance from
+    the source the weight is taken at instead (_largest_near_weights), without bound
+    where that lies within the elements' reach, as here; the paths the fade evaluates
+    are checked against it. The array's weights in every direction stay under it from
+    just past the elements' reach on, and far away it comes down to the pattern's
+    largest at 63 Hz."""
+    array = {"file": str(EXAMPLES / "concert_stage" / "main_array.yaml"), "near_field": True}
+    room = _grouped_room(
+        tmp_path,
+        "array",
+        [("hard", edge_diffraction.screen_quads(0.0, 0.0))],
+        "first_order",
+        {"position": [-0.1, 0.0, -1.5], "directivity": array},
+        (0.6, 0.0, 6.0),
+    )
+    got = _pairs_captured(room)
+    fade = got["fade"]
+    d, chains = fade.d, got["singles"]["chains"]
+    terms = chains["terms"]
+    i = _keys_of(chains).index(((_edge(fade.edges, 0.0, 0.0),), ((), ())))
+    j = np.flatnonzero(terms["chain"] == i)
+    length = chains["r1"][i] + chains["r2"][i]
+    pattern = edge_fade._largest_weights(d.directivity, len(d.air))
+    free = np.sqrt(pattern * np.exp(-length * d.air) / (4.0 * np.pi)) / length
+    carried = np.abs(terms["waves"][j]).sum(axis=(0, 1)).max(axis=-1)
+    assert carried[0] / (free[0] * edge_fade._EDGE_BOUND) > 1.4
+    assert np.isinf(fade._bound(np.array([length]), 1, chains["r1"][[i]])).all()
+    near = d.directivity.near
+    reach = float(np.max(np.linalg.norm(near.positions, axis=1)))
+    rng = np.random.default_rng(1)
+    directions = rng.normal(size=(2000, 3))
+    directions /= np.linalg.norm(directions, axis=1)[:, None]
+    for far in (1.01, 1.1, 2.0, 10.0, 100.0):
+        distance = np.full(len(directions), far * reach)
+        weights = source_weights(d.directivity, None, directions, len(d.air), distance)
+        bound = edge_fade._largest_near_weights(near, len(d.air), distance[:1])
+        assert (weights <= bound).all(), far
+    assert bound[0, 0] < 1.1 * pattern[0]
 
 
 def _pieces_captured(room: Room) -> dict:

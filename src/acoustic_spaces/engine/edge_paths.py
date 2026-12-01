@@ -31,6 +31,8 @@ chain, and with it the type.
 
 from __future__ import annotations
 
+import itertools
+
 import numpy as np
 
 from acoustic_spaces.engine.early import _canonical, _perpendicular
@@ -93,18 +95,59 @@ def chain_keys(model, edges, chain_edges, chain_planes) -> dict:
     }
 
 
+def other_orders(model, chain_planes) -> tuple[np.ndarray, np.ndarray]:
+    """The chains off ``chain_planes`` (N, n + 1, m; see :func:`chain_keys`) in each other
+    order of their reflections that gives them the same images: within each run, any
+    two reflections off perpendicular planes may change places (as
+    :func:`~acoustic_spaces.engine.early._canonical` takes them), in every run at once.
+    All the orders of one chain have one key, but its path, the unfolded line that meets
+    the planes one after the other, takes one of them: the others reflect off the
+    planes where that line does not meet them. Returns ``index`` (V,), the chain each
+    comes from, rising (a chain's orders in a fixed order), and ``planes`` (V, n + 1,
+    m), each run's planes first, -1 after them; the chains' own orders are not among
+    them."""
+    planes = _packed(np.asarray(chain_planes, dtype=np.int64))
+    count, runs, m = planes.shape
+    index, out = np.arange(count), planes
+    for j in range(runs):
+        size = np.sum(out[:, j] >= 0, axis=1)
+        indices, parts = [index], [out]
+        for r in range(2, m + 1):
+            rows = np.flatnonzero(size == r)
+            if not len(rows):
+                continue
+            run = out[rows, j, :r]
+            commute = {
+                (a, b): _perpendicular(model, run[:, a], run[:, b])
+                for a in range(r)
+                for b in range(a + 1, r)
+            }
+            for order in itertools.permutations(range(r)):
+                where = np.argsort(order)
+                ok = np.ones(len(rows), dtype=bool)
+                for (a, b), both in commute.items():
+                    if where[a] > where[b]:
+                        ok &= both
+                if order == tuple(range(r)) or not ok.any():
+                    continue
+                other = out[rows[ok]].copy()
+                other[:, j, :r] = run[ok][:, list(order)]
+                indices.append(index[rows[ok]])
+                parts.append(other)
+        index, out = np.concatenate(indices), np.concatenate(parts)
+    # The first `count` are the chains in their own orders.
+    order = np.argsort(index[count:], kind="stable")
+    return index[count:][order], out[count:][order]
+
+
 def reversed_chains(chain_edges, chain_planes) -> tuple[np.ndarray, np.ndarray]:
     """The chains over ``chain_edges`` (N, n) off ``chain_planes`` (N, n + 1, m; see
     :func:`chain_keys`) taken the other way round, from the listener to the source: the
     edges in reverse order, the runs in reverse order, and each run's planes in reverse
     order, -1 after them."""
     chain_edges = np.asarray(chain_edges, dtype=np.int64)
-    runs = _packed(np.asarray(chain_planes, dtype=np.int64))[:, ::-1]
-    m = runs.shape[2]
-    count = np.sum(runs >= 0, axis=2)
-    at = count[..., None] - 1 - np.arange(m)
-    back = np.take_along_axis(runs, np.maximum(at, 0), axis=2)
-    return chain_edges[:, ::-1].copy(), np.where(at >= 0, back, -1)
+    runs = np.asarray(chain_planes, dtype=np.int64)[:, ::-1]
+    return chain_edges[:, ::-1].copy(), _backwards(runs)
 
 
 def reversed_keys(model, keys: dict) -> dict:
@@ -180,6 +223,15 @@ def _packed(runs: np.ndarray) -> np.ndarray:
     """``runs`` (..., m) with the planes of each run first, in their order, and -1
     after them."""
     return np.take_along_axis(runs, np.argsort(runs < 0, axis=-1, kind="stable"), -1)
+
+
+def _backwards(runs: np.ndarray) -> np.ndarray:
+    """``runs`` (..., m; -1 for no plane there) with the planes of each run from the last
+    to the first, -1 after them: as a path's planes after its last edge mirror the
+    listener in turn, and as the path taken the other way round meets them."""
+    runs = _packed(np.asarray(runs, dtype=np.int64))
+    at = np.sum(runs >= 0, axis=-1)[..., None] - 1 - np.arange(runs.shape[-1])
+    return np.where(at >= 0, np.take_along_axis(runs, np.maximum(at, 0), axis=-1), -1)
 
 
 def _next_to(model, run: np.ndarray, last: bool) -> np.ndarray:
