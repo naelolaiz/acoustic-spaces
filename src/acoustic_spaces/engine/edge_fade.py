@@ -2108,15 +2108,17 @@ class EdgeFade:
         planes between, the wave's face and those after the second. ``seen`` is its chain
         among ``singles`` (from :meth:`_singles`), as the rays find it. ``has`` is that
         too, but with edge_paths, for a path of the edge diffraction's kinds
-        (:meth:`covered`): its row in the edge diffraction's record of the paths over one
-        edge it evaluated (EdgeDiffraction.chains' "single", those
-        EdgeDiffraction._in_front keeps), as the edge diffraction's own paths over two
-        edges have it (EdgeDiffraction._alone). As EdgeDiffraction._alone: a face's wave
-        only where the source side (``phi_1`` round the first edge) or the first edge's
-        point (``phi_2`` round the second) lies in front of the face, and the path does
-        not leave the first edge or reach the second along it (``leave``, ``graze``);
-        none with a plane of the edge's faces next to it (such a wave is the column of a
-        path without that plane). Without edge_paths ``has`` is ``seen``."""
+        (:meth:`covered`) that it tried (:meth:`_tried`): its row in the edge
+        diffraction's record of the paths over one edge it evaluated
+        (EdgeDiffraction.chains' "single", those EdgeDiffraction._in_front keeps), as the
+        edge diffraction's own paths over two edges have it (EdgeDiffraction._alone); one
+        it never tried is evaluated here, and ``has`` is its chain among ``singles``. As
+        EdgeDiffraction._alone: a face's wave only where the source side (``phi_1`` round
+        the first edge) or the first edge's point (``phi_2`` round the second) lies in
+        front of the face, and the path does not leave the first edge or reach the
+        second along it (``leave``, ``graze``); none with a plane of the edge's faces
+        next to it (such a wave is the column of a path without that plane). Without
+        edge_paths ``has`` is ``seen``."""
         model, edges, d = self.model, self.edges, self.d
         count = len(e1)
         has = [np.full((count, 3), -1, dtype=np.int64) for _ in range(2)]
@@ -2155,6 +2157,7 @@ class EdgeFade:
                     if ledger is not None:
                         recorded = edge_paths.find(keys, ledger)
                     kinds = self.covered(keys["tau"][:, 1], keys["tau"][:, 2])
+                    kinds &= self._tried(keys)
                     has[at][:, column] = np.where(kinds, recorded, seen[at][:, column])
         ends = ((e1, phi_1, leave), (e2, phi_2, graze))
         for both in [has] if seen is has else [has, seen]:
@@ -2375,13 +2378,35 @@ class EdgeFade:
         asked = dict(keys, ok=np.ones(count, dtype=bool))
         return edge_paths.find(asked, record["key"]) >= 0
 
+    def _tried(self, keys: dict) -> np.ndarray:
+        """(N,) whether the edge diffraction tried the path over one edge with each of
+        ``keys`` (its edges, planes and tau) last, there or not: one of its own
+        enumeration (EdgeDiffraction.chains' "tried", by their keys, which it gives with
+        edge_paths and which are made here without)."""
+        chains, count = self.d.chains, len(keys["edges"])
+        record = None if chains is None else chains.get("tried")
+        if record is None or not len(record["edge"]):
+            return np.zeros(count, dtype=bool)
+        known = record.get("key")
+        if known is None:
+            known = edge_paths.chain_keys(
+                self.model, self.edges, record["edge"][:, None], record["planes"]
+            )
+            known["ok"] &= np.all(known["face_plane"] < 0, axis=1)
+        asked = dict(keys, ok=np.ones(count, dtype=bool))
+        return edge_paths.find(asked, known) >= 0
+
     def _theirs(self, planes: np.ndarray, keys: dict) -> np.ndarray:
         """(N,) whether the edge diffraction evaluates each path over one edge off
         ``planes`` (N, 2, m: those before the edge and those after it, as
         :meth:`_singles` has them) with ``keys`` (its edges, planes and tau): those of
-        its kinds (:meth:`covered`), and those in its record (:meth:`_recorded`)."""
+        its kinds (:meth:`covered`) that it tried (:meth:`_tried`), whatever became of
+        them there (one it leaves out as behind a face of its edge,
+        EdgeDiffraction._in_front, stays out), and those in its record
+        (:meth:`_recorded`). A path of its kinds that it never tried is evaluated here."""
         sides = np.sum(planes >= 0, axis=2)
-        return self.covered(sides[:, 0], sides[:, 1]) | self._recorded("single", keys)
+        theirs = self.covered(sides[:, 0], sides[:, 1]) & self._tried(keys)
+        return theirs | self._recorded("single", keys)
 
     def _rows_of(self, pressure, distance) -> tuple[np.ndarray, np.ndarray | None]:
         """The ``energy`` (n, bands; in the bands that add in pressure) and ``spectrum``

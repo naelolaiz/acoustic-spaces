@@ -142,6 +142,12 @@ _OFFSET_FLOOR = 1e-8
 #: Angles (radians) this close to a shadow or reflection boundary count as on it; which
 #: side is then decided by whether the specular path was found.
 _ON_BOUNDARY = 1e-9
+#: What became of each path over one edge EdgeDiffraction._combos tries (the "fate" of
+#: EdgeDiffraction.chains' "tried"): not there (a leg obstructed, or a reflection off no
+#: face of its plane), evaluated, left out as behind a face of its edge
+#: (EdgeDiffraction._in_front), or evaluated on a way with edges in a row
+#: (EdgeDiffraction._in_line).
+_NOT_THERE, _EVALUATED, _LEFT_OUT, _IN_LINE = range(4)
 #: Below this cosine to a plane's normal (0.6 degrees from grazing) a path is never
 #: culled for missing that plane's faces (see :func:`_reflecting_pairs`).
 _CULL_GRAZING = 0.01
@@ -1451,8 +1457,9 @@ class EdgeDiffraction:
         #: little to be among the paths it returned: "single" (over one edge) and
         #: "double" (over two) where it has some, each as :meth:`_chain_record` gives
         #: them, with ``path``, the row of each among the paths returned (-1 where it is
-        #: not); and "tried", the paths over one edge it tried, there or not (its own
-        #: enumeration, :meth:`_combos`); None where the model has no edges.
+        #: not); and "tried", the paths over one edge it tried, there or not, and what
+        #: became of each (its own enumeration, :meth:`_combos`); None where the model
+        #: has no edges.
         self.chains: dict | None = None
         self.size = float(np.ptp(model.room.mesh.vertices, axis=0).max()) or 1.0
         self.offset = ray_offset(self.size)
@@ -1612,7 +1619,7 @@ class EdgeDiffraction:
         combos = self._combos(listener, max_delay_s, self.chains)
         left_out = None
         if combos is not None:
-            combos, left_out = self._in_front(listener, paths, combos)
+            combos, left_out = self._in_front(listener, paths, combos, self.chains["tried"])
         clusters = self.clusters(listener, paths)
         first = len(paths)
         single = None
@@ -1734,12 +1741,14 @@ class EdgeDiffraction:
         return out
 
     def _in_front(
-        self, listener: np.ndarray, paths: EarlyReflections, c: dict
+        self, listener: np.ndarray, paths: EarlyReflections, c: dict, tried: dict | None = None
     ) -> tuple[dict | None, dict | None]:
         """``c`` (:meth:`_combos`) without the paths whose listener side lies behind a
         face of their edge, or None where none is left, and those paths (with ``image``
         and ``order``, their incident wave's image of the source and its order, as
-        :meth:`_specular` has them), or None. A listener side exactly in the
+        :meth:`_specular` has them), or None. With ``tried`` (:attr:`chains`' "tried",
+        whose paths still to be evaluated are the rows of ``c`` in turn), those left out
+        are marked there (:data:`_LEFT_OUT`). A listener side exactly in the
         plane of face 0 or face n, seen along the edge, beyond the face's end, with the
         source side in that plane too (:func:`_past_face`: a building's wall or a thick
         barrier's top in line with the source and the listener) lies behind the face
@@ -1770,6 +1779,9 @@ class EdgeDiffraction:
             return c, None
         keep = np.ones(len(c["edge"]), dtype=bool)
         keep[rows[left]] = False
+        if tried is not None:
+            fate = tried["fate"]
+            fate[np.flatnonzero(fate == _EVALUATED)[rows[left]]] = _LEFT_OUT
         left_out = _subset(c, rows[left])
         left_out["image"], left_out["order"] = images[left, 0], orders[left, 0]
         return (_subset(c, keep) if keep.any() else None), left_out
@@ -1902,8 +1914,14 @@ class EdgeDiffraction:
     def _combos(self, listener: np.ndarray, max_delay_s: float, chains: dict | None = None):
         """Source and listener sides of every edge whose shortest path over the edge
         touches it and is unobstructed. With ``chains`` (a dict), the paths over one edge
-        it tries, unobstructed or not, go there as "tried": ``edge`` (C,) and ``planes``
-        (C, 2, 1), the plane each reflects off before the edge and after it, or -1."""
+        it tries, unobstructed or not, go there as "tried": ``edge`` (C,), ``planes`` (C,
+        2, 1), the plane each reflects off before the edge and after it, or -1, and
+        ``fate`` (C,), what became of each (:data:`_NOT_THERE`, or :data:`_EVALUATED` for
+        those it returns, which :meth:`_in_front` and :meth:`_single` mark further); with
+        edge_paths also ``key``, the key of each
+        (:func:`~acoustic_spaces.engine.edge_paths.chain_keys`), none for one that
+        reflects off the plane of a face of its edge next to it (the column of the path
+        without that plane)."""
         edges = self.edges
         edge, side, t_s, rho_s, phi_s = self._source_side
         tolerance = _TOLERANCE * self.size
@@ -2012,7 +2030,12 @@ class EdgeDiffraction:
             tried = np.full((len(edge), 2, 1), -1, dtype=np.int64)
             tried[:, 0, 0] = np.where((kind == 1) | (kind == 3), plane, -1)
             tried[:, 1, 0] = np.where(kind == 2, plane, np.where(kind == 3, plane2, -1))
-            chains["tried"] = {"edge": edge, "planes": tried}
+            record = {"edge": edge, "planes": tried, "fate": np.full(len(edge), _NOT_THERE)}
+            if self.edge_paths:
+                key = chain_keys(self.model, edges, edge[:, None], tried)
+                key["ok"] &= np.all(key["face_plane"] < 0, axis=1)
+                record["key"] = key
+            chains["tried"] = record
         if len(edge) == 0:
             return None
         # A path that touches the line of its edge within the tolerance of an end
@@ -2107,6 +2130,8 @@ class EdgeDiffraction:
                 second = (kind[via] == 3) & (image_kind == 2)
                 bounce[rows[~second]], reflected[rows[~second]] = where[~second], face[~second]
                 bounce2[rows[second]], reflected2[rows[second]] = where[second], face[second]
+        if chains is not None:
+            chains["tried"]["fate"][ok] = _EVALUATED
         if not ok.any():
             return None
         sel = np.flatnonzero(ok)
@@ -2260,7 +2285,9 @@ class EdgeDiffraction:
         source's directivity and the air; then which terms count (:meth:`_count`), and
         their pieces (:meth:`_chain_pieces`, to the waves :meth:`_single_waves` gives).
         With ``chains`` (a dict), the paths' record (:meth:`_chain_record`) goes there
-        as "single". With edge_paths, whether each wave's specular path is one the early
+        as "single", and those on ways with edges in a row are marked in its "tried"
+        (:data:`_IN_LINE`; the paths tried there still to be evaluated are the rows of
+        ``c`` in turn). With edge_paths, whether each wave's specular path is one the early
         stage would follow by ``max_delay_s`` (:attr:`edge_fade`) decides which terms
         count, and the side exactly on a boundary is where that path was found."""
         edges = self.edges
@@ -2391,6 +2418,9 @@ class EdgeDiffraction:
                 counted,
                 keys,
             )
+            if "tried" in chains:
+                fate = chains["tried"]["fate"]
+                fate[np.flatnonzero(fate == _EVALUATED)[on_ways]] = _IN_LINE
         leg_cosines = term["leg_cosines"]
 
         def corners(i: int) -> list[np.ndarray]:

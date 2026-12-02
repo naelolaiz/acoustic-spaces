@@ -39,6 +39,10 @@ from acoustic_spaces.engine import edge_fade, edge_paths
 from acoustic_spaces.engine.clusters import Clusters
 from acoustic_spaces.engine.coherent import reflection_phases, total_energy
 from acoustic_spaces.engine.diffraction import (
+    _EVALUATED,
+    _IN_LINE,
+    _LEFT_OUT,
+    _NOT_THERE,
     EdgeDiffraction,
     _subset,
     band_frequencies,
@@ -372,9 +376,9 @@ def _captured(room: Room) -> dict:
     got: dict = {}
     in_front, single, terms = EdgeDiffraction._in_front, EdgeDiffraction._single, EdgeFade.terms
 
-    def keep_combos(self, listener, paths, c):
+    def keep_combos(self, listener, paths, c, tried=None):
         got["combos"] = c
-        return in_front(self, listener, paths, c)
+        return in_front(self, listener, paths, c, tried)
 
     def keep_single(self, *args, **kwargs):
         got["single"] = single(self, *args, **kwargs)
@@ -2584,6 +2588,16 @@ def test_with_edge_paths_the_paths_over_two_edges_by_a_wall_in_line_count_alike_
     left = fade.covered(sides[:, 0], sides[:, 1]) & ~fade._recorded("single", keys)
     left &= chains["terms"]["counted"].any(axis=1)
     assert left.sum() == (5 if y == 0.0 else 0)
+    # The edge diffraction tried those five and left them out (EdgeDiffraction._in_front):
+    # they are its own (EdgeFade._theirs), and out.
+    tried = fade.d.chains["tried"]
+    fates = defaultdict(set)
+    for key, fate in zip(edge_paths.key_tuples(tried["key"]), tried["fate"].tolist(), strict=True):
+        fates[key].add(fate)
+    rows = np.flatnonzero(left)
+    for key in _chain_keys({"edge": rows, "key": _subset(keys, rows)}):
+        assert _LEFT_OUT in fates[key], key
+    assert fade._theirs(chains["planes"][at][rows], _subset(keys, rows)).all()
     assert fade._single_rows(got["listener"], got["paths"], singles) is None
     otherwise = _found_otherwise(_pairs_captured(_wall_in_line(y, False)))
     assert otherwise <= pairs
@@ -2699,6 +2713,227 @@ def test_with_edge_paths_the_fade_evaluates_only_the_paths_over_edges_the_edge_d
         fade._double_rows(listener, got["doubles"]),
         fade._double_rows(listener, got["every double"]),
     )
+
+
+def _row_level(folder: Path) -> Room:
+    """Two rigid screens at x = 0 and 10 m with their tops at z = 0, the source and the
+    listener level with the tops (second_order, pressure up to 500 Hz)."""
+    quads = edge_diffraction.screen_quads(0.0) + edge_diffraction.screen_quads(10.0)
+    return _rigid_room(folder, "row_level", quads, (-10.0, 0.0, 0.0), (15.0, 0.0, 0.0))
+
+
+@pytest.mark.parametrize(
+    ("scene", "on", "left_out", "in_line"),
+    [
+        ("wall 0", True, 5, 0),
+        ("wall 1 mm", True, 0, 0),
+        ("wall 0", False, 5, 0),
+        ("row", True, 0, 2),
+    ],
+)
+def test_the_edge_diffraction_records_what_became_of_each_path_over_one_edge_it_tried(
+    tmp_path: Path, scene: str, on: bool, left_out: int, in_line: int
+) -> None:
+    """Each path over one edge the edge diffraction tries (EdgeDiffraction._combos, its
+    chains' "tried") has what became of it: not there where _combos does not keep it,
+    left out where _in_front leaves it out (five with the source and the listener in a
+    wall's plane, none a millimetre off it), on a way with edges in a row where _in_line
+    puts it (two screens, the source and the listener level with their tops), and
+    evaluated otherwise. The evaluated ones and those in a row are the edge diffraction's
+    record (its chains' "single") in turn. With the switch on (EarlyStage._edge_paths)
+    each has its key there; without it none has."""
+    if scene == "row":
+        room = _row_level(tmp_path)
+        room.scene.simulation.early._edge_paths = on
+    else:
+        room = _wall_in_line(0.0 if scene == "wall 0" else 1e-3, on)
+    got = _captured(room)
+    d, c, single = got["fade"].d, got["combos"], got["single"]
+    tried = d.chains["tried"]
+    fate = tried["fate"]
+    counts = np.bincount(fate, minlength=4)
+    assert counts[_NOT_THERE] == len(fate) - len(c["edge"]) > 0
+    assert counts[_LEFT_OUT] == left_out
+    assert counts[_IN_LINE] == len(single["in_line"]) == in_line
+    kept = np.flatnonzero((fate == _EVALUATED) | (fate == _IN_LINE))
+    np.testing.assert_array_equal(tried["edge"][kept], single["edge"])
+    np.testing.assert_array_equal(np.flatnonzero(fate[kept] == _IN_LINE), single["in_line"])
+    assert ("key" in tried) == on
+    if on:
+        record = edge_paths.key_tuples(d.chains["single"]["key"])
+        assert edge_paths.key_tuples(_subset(tried["key"], kept)) == record
+
+
+def test_with_edge_paths_a_path_over_one_edge_the_edge_diffraction_never_tried_is_the_fade_s(
+    tmp_path: Path,
+) -> None:
+    """The w scene with an absorbing roof and wall and the directive source, the screen's
+    top at 0.62 m (first_order, pressure up to 500 Hz), with the switch on
+    (EarlyStage._edge_paths). The path over the screen's top off the roof before it is
+    of the edge diffraction's kinds, and it evaluates it. Left out of its enumeration
+    (EdgeDiffraction._combos, and so of its chains' "tried") on purpose, the edge
+    diffraction never tries it: the fade evaluates it (EdgeFade._theirs) and gives it
+    as its row (EdgeFade._single_rows), with the edge diffraction's terms and energy bit
+    for bit, and the paths together have the level they had. The fade's paths over two
+    edges whose geometric waves continue it (has, EdgeFade._continued_singles) take it
+    from the fade's own paths over one edge then, as they took it from the edge
+    diffraction's record: over the roof's edge and the top, off the roof."""
+    room = _absorbing_room(tmp_path, "first_order", 0.62, wall=True)
+    room.scene.simulation.early._edge_paths = True
+    model = TraceModel.from_room(room)
+    top, roof = _edge(find_edges(model), 10.0, 0.62), _plane(model, 2, 0.0)
+    combos, single_of, rows_of, doubles_of = (
+        EdgeDiffraction._combos,
+        EdgeDiffraction._single,
+        EdgeFade._single_rows,
+        EdgeFade._doubles,
+    )
+    got: dict = {"single": [], "rows": [], "has": []}
+
+    def off_the_roof(edge, before, after) -> np.ndarray:
+        geometric = model.geometric_plane[np.maximum(before, 0)]
+        return (edge == top) & (before >= 0) & (geometric == roof) & (after < 0)
+
+    def sides(c: dict) -> tuple:
+        return tuple(np.where(c["kind"] == kind, c["plane"], -1) for kind in (1, 2))
+
+    def never_tried(self, listener, max_delay_s, chains=None):
+        c = combos(self, listener, max_delay_s, chains)
+        tried = chains["tried"]
+        drop = off_the_roof(tried["edge"], tried["planes"][:, 0, 0], tried["planes"][:, 1, 0])
+        assert drop.sum() == 1
+        keep = np.flatnonzero(~drop)
+        chains["tried"] = {
+            name: _subset(value, keep) if isinstance(value, dict) else value[keep]
+            for name, value in tried.items()
+        }
+        return _subset(c, np.flatnonzero(~off_the_roof(c["edge"], *sides(c))))
+
+    def keep_single(self, *args, **kwargs):
+        got["single"].append(single_of(self, *args, **kwargs))
+        return got["single"][-1]
+
+    def keep_rows(self, listener, paths, singles):
+        got["rows"].append(rows_of(self, listener, paths, singles))
+        return got["rows"][-1]
+
+    def keep_doubles(self, *args, **kwargs):
+        out = doubles_of(self, *args, **kwargs)
+        chains = out["chains"]
+        terms = chains["terms"]
+        keys = edge_paths.key_tuples(dict(chains["key"], ok=np.ones(len(chains["edges"]), bool)))
+        has = defaultdict(list)
+        for way, chain in enumerate(terms["chain"].tolist()):
+            has[keys[chain]].append((terms["has1"][way] >= 0, terms["has2"][way] >= 0))
+        got["has"].append(has)
+        return out
+
+    levels = []
+    for leave_out in (False, True):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(EdgeDiffraction, "_single", keep_single)
+            patch.setattr(EdgeFade, "_single_rows", keep_rows)
+            patch.setattr(EdgeFade, "_doubles", keep_doubles)
+            if leave_out:
+                patch.setattr(EdgeDiffraction, "_combos", never_tried)
+            levels.append(total_energy(early_paths(room, threads=1)))
+    theirs, mine = got["single"]
+    (row,) = np.flatnonzero(off_the_roof(theirs["edge"], *sides(theirs["c"])))
+    assert row not in theirs["in_line"] and theirs["counted"][row].any()
+    assert len(mine["edge"]) == len(theirs["edge"]) - 1
+
+    def over_the_top(rows) -> np.ndarray:
+        if rows is None:
+            return np.zeros(0, dtype=np.int64)
+        there = (rows["edge"] == top) & (rows["distance"] == theirs["distance"][row])
+        return np.flatnonzero(there)
+
+    assert not len(over_the_top(got["rows"][0]))
+    ours = got["rows"][1]
+    (at,) = over_the_top(ours)
+    assert ours["order"][at] == 1
+    # In the bands that add in pressure; in the others the pieces give the energy.
+    coherent = len(theirs["spectrum"][row])
+    np.testing.assert_array_equal(ours["energy"][at, :coherent], theirs["energy"][row, :coherent])
+    np.testing.assert_array_equal(ours["spectrum"][at], theirs["spectrum"][row])
+    np.testing.assert_allclose(levels[1], levels[0], rtol=1e-12)
+    before, after = got["has"]
+    corner = _edge(find_edges(model), 9.0, 0.0)
+    over_both = ((corner, top), ((), (), ()))
+    assert any(first[roof_face].any() for first, _ in before[over_both] for roof_face in (1, 2))
+    for key in before.keys() & after.keys():
+        for (first, second), (first_now, second_now) in zip(before[key], after[key], strict=True):
+            np.testing.assert_array_equal(first_now, first, err_msg=str(key))
+            np.testing.assert_array_equal(second_now, second, err_msg=str(key))
+
+
+def _panel_past_an_end(folder: Path, start: float, swapped: bool) -> Room:
+    """A thin rigid screen in the plane x = 0 with its top along y at z = 0 from y = -50
+    to 5 m (an end that fades, at the corner with the screen's upright end) and a rigid
+    panel in the plane x = -2 from y = ``start`` to 12 m; the source at (-1, 6, -1) and
+    the listener at (3, 6, -1), or the other way round for ``swapped``; first_order,
+    pressure up to 500 Hz, with the switch on (EarlyStage._edge_paths)."""
+    screen = [[(0, -50, -20), (0, 5, -20), (0, 5, 0), (0, -50, 0)]]
+    panel = [[(-2, start, -5), (-2, 12, -5), (-2, 12, 3), (-2, start, 3)]]
+    source, listener = (-1.0, 6.0, -1.0), (3.0, 6.0, -1.0)
+    if swapped:
+        source, listener = listener, source
+    name = f"panel_{start}_{swapped}"
+    room = _grouped_room(
+        folder, name, [("hard", screen + panel)], "first_order", {"position": source}, listener
+    )
+    room.scene.simulation.early._edge_paths = True
+    return room
+
+
+@pytest.mark.parametrize(
+    ("start", "swapped", "fate"),
+    [(5.5, False, _EVALUATED), (5.85, False, None), (5.85, True, _NOT_THERE)],
+)
+def test_with_edge_paths_a_path_off_a_panel_past_an_end_is_there_for_both_modules_or_neither(
+    tmp_path: Path, start: float, swapped: bool, fate: int | None
+) -> None:
+    """The path over the screen's top off the panel (before the top; after it with the
+    source and the listener swapped) touches the top's line 1 m past its end. Both
+    modules test it with rays from just inside the end (EdgeDiffraction._ray_starts,
+    _chain_clear): the ray from the end towards the image in the panel's plane meets
+    that plane at y = 5 + 2/3 m, on the panel from y = 5.5 m and off it from 5.85 m. So
+    the path is there with the panel from 5.5 m: the edge diffraction tries and
+    evaluates it. From 5.85 m it is not there: the edge diffraction does not try it
+    before the top (the source's images are taken only where the edge as it is can
+    reflect towards them, _reflecting_pairs), and tries it after the top (the
+    listener's images are taken where the edge past its ends that fade can,
+    EdgeDiffraction._reaching) and finds it not there. The fade's path with that key is
+    there exactly where the edge diffraction evaluates it, and each path of the edge
+    diffraction's kinds the fade finds there is one the edge diffraction tried and
+    evaluates (EdgeFade._theirs): no gap either way."""
+    got = _captured(_panel_past_an_end(tmp_path, start, swapped))
+    fade = got["fade"]
+    model, edges, chains = fade.model, fade.edges, got["singles"]["chains"]
+    top, panel = _edge(edges, 0.0, 0.0), _plane(model, 0, -2.0)
+    side = 1 if swapped else 0
+    off = model.geometric_plane[np.maximum(chains["planes"][:, :, 0], 0)] == panel
+    off &= chains["planes"][:, :, 0] >= 0
+    lone = np.sum(chains["planes"] >= 0, axis=(1, 2)) == 1
+    (at,) = np.flatnonzero((chains["edge"] == top) & lone & off[:, side])
+    assert chains["t_line"][at] == pytest.approx(edges.length[top] + 1.0)
+    keys = _subset(chains["key"], [at])
+    (key,) = _chain_keys({"edge": chains["edge"][[at]], "key": keys})
+    tried = fade.d.chains["tried"]
+    fates = defaultdict(set)
+    for name, became in zip(
+        edge_paths.key_tuples(tried["key"]), tried["fate"].tolist(), strict=True
+    ):
+        fates[name].add(became)
+    assert fates.get(key) == (None if fate is None else {fate})
+    assert chains["exists"][at] == (fate == _EVALUATED)
+    record = edge_paths.key_tuples(fade.d.chains["single"]["key"])
+    assert (key in record) == (fate == _EVALUATED)
+    assert fade._tried(dict(keys, ok=np.ones(1, dtype=bool)))[0] == (fate is not None)
+    assert fade._theirs(chains["planes"][[at]], keys)[0] == (fate is not None)
+    sides = np.sum(chains["planes"] >= 0, axis=2)
+    there = chains["exists"] & fade.covered(sides[:, 0], sides[:, 1])
+    assert fade._theirs(chains["planes"][there], _subset(chains["key"], there)).all()
 
 
 def test_with_edge_paths_the_candidate_paths_at_a_listener_are_made_once(
