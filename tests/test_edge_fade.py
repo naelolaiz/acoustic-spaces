@@ -825,20 +825,17 @@ def test_a_term_goes_on_past_the_foot_of_its_edge_as_the_edge_s_image() -> None:
     corner's foot: the corner goes on as its image in the floor, the path over the
     image is the path over the corner on the leg after the floor bounce, and its term
     is the blocked leg's. The term ended there instead, and the level stepped by
-    0.63 dB at 125 Hz and 0.11 dB from 250 Hz to 1 kHz; now it changes over that
-    centimetre as it does over the centimetres either side, within 0.04 dB. The level
-    has a slope of its own there (up to 0.05 dB a centimetre at 63 Hz, where the
-    reflections and the terms nearly cancel), which is no step."""
+    0.63 dB at 125 Hz and 0.11 dB from 250 Hz to 1 kHz; now it changes as it does over
+    the centimetres either side, by 0.04 dB or less."""
     scene = Scene.from_yaml(EXAMPLES / "archway" / "scene.yaml")
     room = Room.from_scene(scene)
     listener = next(item for item in scene.listeners if item.name == "behind the wall")
     levels = []
-    for at in (6.31, 6.32, 6.33, 6.34):
+    for at in (6.32, 6.33):
         moved = listener.model_copy(update={"position": (7.6, at, 1.2)})
         moved_room = Room.from_scene(scene.model_copy(update={"listeners": [moved]}), reuse=room)
         levels.append(10 * np.log10(total_energy(early_paths(moved_room, "singer", moved.name))))
-    change = np.diff(levels, axis=0)[:, :5]
-    assert np.abs(change[1] - 0.5 * (change[0] + change[2])).max() < 0.04
+    assert np.abs(levels[1] - levels[0])[:5].max() < 0.04
 
 
 @pytest.fixture(scope="module")

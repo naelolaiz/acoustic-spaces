@@ -1720,9 +1720,11 @@ def test_with_edge_paths_a_path_over_two_edges_goes_on_past_a_top_s_end_not_past
     second screen's top and its upright end meet at a corner. With the switch on
     (EarlyStage._edge_paths) the path over the first top and then the second's goes on
     past the second top's end, but the path over the first top and then the upright end
-    does not go on past the end's top, the end of the edge that rises more from the
-    corner (EdgeDiffraction.two_past): on that end itself no path over two edges is
-    there. The edge fade has the same paths over two edges."""
+    does not go on past the end's top: at that corner the upright crosses the first top
+    (at right angles) more than the second top does (along it), and past the end of the
+    edge that crosses the path's other edge more no path over two edges goes on
+    (EdgeDiffraction._goes_past); on that end itself none is there. The edge fade has the
+    same paths over two edges."""
     quads = edge_diffraction.screen_quads(0.0) + _screen_from(10.0, 0.0)
     room = _rigid_room(tmp_path, "corner", quads, (-10.0, -0.01, 0.01), (15.0, -0.01, 0.01))
     room.scene.simulation.early._edge_paths = True
@@ -1762,6 +1764,76 @@ def test_with_edge_paths_a_roof_and_then_a_screen_level_with_it_are_alike_both_w
         room.scene.simulation.early._edge_paths = True
         levels.append(edge_diffraction.whole_early_stage(room))
     np.testing.assert_allclose(levels[1][:4], levels[0][:4], atol=1e-3)
+
+
+def test_with_edge_paths_the_roof_and_the_screen_turned_are_heard_alike(tmp_path: Path) -> None:
+    """The scene of the test above turned 46 degrees about the x axis, and 90 degrees about
+    the y axis, with the source and the listener turned with it: with the switch on
+    (EarlyStage._edge_paths) the whole early stage is the unturned scene's within 1e-4 dB
+    up to 500 Hz, both ways round. Whether paths over two edges go on past the end of an
+    edge at a corner depends on how the edges at the corner cross the path's other edge
+    (EdgeDiffraction._goes_past), not on which way is up: taken by how much each edge
+    rises from the corner, the paths over the first roof's edge and then the screen's
+    upright end went on past the end's top from 45 degrees on, and the level there was
+    8.2 dB below the unturned scene's at 63 Hz."""
+    extent = edge_diffraction.EXTENT
+    screen = [[(7.0, 0.0, -extent), (7.0, extent, -extent), (7.0, extent, 0.0), (7.0, 0.0, 0.0)]]
+    far = [[(x + 9.0, y, z) for x, y, z in quad] for quad in edge_diffraction.barrier_quads(10.0)]
+    quads = edge_diffraction.barrier_quads(5.0) + screen + far
+    simulation = {"early": {"diffraction": "second_order", "coherent_max_band_hz": 500}}
+    c, s = np.cos(np.radians(46.0)), np.sin(np.radians(46.0))
+    turns = {
+        "none": np.eye(3),
+        "about x": np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]]),
+        "about y": np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]),
+    }
+    levels = {}
+    for name, turn in turns.items():
+
+        def turned(point, turn=turn) -> tuple:
+            return tuple(float(v) for v in np.einsum("ij,j->i", turn, point))
+
+        moved = [[turned(point) for point in quad] for quad in quads]
+        ends = turned((-10.0, 0.5, 1e-3)), turned((25.0, 0.5, 1e-3))
+        for way, (a, b) in enumerate((ends, ends[::-1])):
+            label = f"turned_{name.replace(' ', '_')}_{way}"
+            room = edge_diffraction._room(tmp_path, label, moved, a, b, simulation)
+            room.scene.simulation.early._edge_paths = True
+            levels[name, way] = edge_diffraction.whole_early_stage(room)[:4]
+    for key, level in levels.items():
+        np.testing.assert_allclose(level, levels["none", 0], rtol=0.0, atol=1e-4, err_msg=str(key))
+
+
+def test_with_edge_paths_the_level_steps_little_where_a_path_leaves_a_corner_past_an_end(
+    tmp_path: Path,
+) -> None:
+    """A long screen with its top at z = 0 and, 10 m behind it, a screen from y = 0 on
+    with its top at z = -1 m (free field), the source at (-10, 0.5, 2) and the listener at
+    (15, 0.5, z) for z from -1.5045 to -1.5005 m, a millimetre apart, the way the path
+    over the first top and then the second screen's upright end crosses the end's top
+    (second_order, pressure up to 500 Hz). With the switch on (EarlyStage._edge_paths)
+    no such path goes on past that end, the upright crossing the first top more than the
+    second top does (EdgeDiffraction._goes_past), and its share falls to nothing on the
+    end itself (EdgeDiffraction._pair_waves): the level steps by no more than 0.01 dB a
+    millimetre up to 500 Hz, and it is the same both ways round within 0.001 dB. Where
+    the path was left out past the end and kept whole on it, the level stepped there by
+    1.34 dB at 63 Hz."""
+    far = edge_diffraction.EXTENT
+    upright = [[(10.0, 0.0, -far), (10.0, far, -far), (10.0, far, -1.0), (10.0, 0.0, -1.0)]]
+    quads = edge_diffraction.screen_quads(0.0) + upright
+    simulation = {"early": {"diffraction": "second_order", "coherent_max_band_hz": 500}}
+    source = (-10.0, 0.5, 2.0)
+    levels = []
+    for z in (-1.5045, -1.5035, -1.5025, -1.5015, -1.5005):
+        listener = (15.0, 0.5, z)
+        ways = []
+        for way, (a, b) in enumerate(((source, listener), (listener, source))):
+            room = edge_diffraction._room(tmp_path, f"corner_{z}_{way}", quads, a, b, simulation)
+            room.scene.simulation.early._edge_paths = True
+            ways.append(edge_diffraction.whole_early_stage(room)[:4])
+        np.testing.assert_allclose(ways[1], ways[0], rtol=0.0, atol=1e-3, err_msg=str(z))
+        levels.append(ways[0])
+    assert np.abs(np.diff(levels, axis=0)).max() < 0.01
 
 
 def _ledger(d: EdgeDiffraction, name: str) -> dict:
@@ -2835,6 +2907,56 @@ def test_with_edge_paths_a_path_over_crossed_edges_takes_the_jump_of_the_one_ove
         np.testing.assert_allclose(levels[x, True], levels[x, False], rtol=0.0, atol=0.01)
 
 
+def _crossed_pair(folder: Path, x: float, mode: str, swapped: bool) -> np.ndarray:
+    """The pressure (B, M: each coherent band's frequencies, with the phase of its length)
+    of the path of the crossed scene (:func:`_crossed_room`, the source at (``x``, -2, 0),
+    or the listener there for ``swapped``) over the wall's end and the barrier's top with
+    no reflection, from the source to the listener."""
+    room = _crossed_room(folder, x, mode, swapped)
+    paths = early_paths(room, threads=1)
+    bands = paths.coherent_bands
+    frequencies, _ = band_frequencies(bands="octave")
+    k = 2.0 * np.pi * frequencies[:bands] / room.speed_of_sound()  # (B, M)
+    found = []
+    for i, points in enumerate(paths.points):
+        inner = np.asarray(points)[1:-1]
+        if len(inner) != 2 or len(paths.faces[i]):
+            continue
+        end, top = (inner[1], inner[0]) if swapped else (inner[0], inner[1])
+        if np.allclose(end[:2], (0.0, -6.0), rtol=0.0, atol=1e-9) and np.allclose(
+            top[1:], (6.0, 3.0)
+        ):
+            late = np.exp(-1j * k * paths.distance_m[i])
+            found.append(np.sqrt(paths.energy[i, :bands, None]) * paths.spectrum[i, :bands] * late)
+    assert len(found) == 1
+    return found[0]
+
+
+@pytest.mark.parametrize("mode", ["first_order", "second_order"])
+def test_with_edge_paths_a_path_over_crossed_edges_is_the_same_both_ways_round(
+    tmp_path: Path, mode: str
+) -> None:
+    """The crossed scene (_CROSSED, ``mode``, pressure up to 500 Hz) with the source at
+    x = 1, 3 and 5 m, off the boundaries of the path over the wall's end and then the
+    barrier's top, with the switch on (EarlyStage._edge_paths): that path's pressure is the
+    same from the listener to the source as from the source to the listener within 1e-8 of
+    it at every frequency, and the whole early stage within 1e-4 dB in every band. Each
+    edge's distance parameter and the path's spreading are the geometric means of the two
+    ways round (EdgeDiffraction._pair_waves). Taken one way only (the first edge's for the
+    source's wave, the second edge's for the first edge's), the path over these edges at
+    right angles is 1.0 to 3.6 % apart both ways round here, and the whole level 0.007 to
+    0.013 dB."""
+    for x in (1.0, 3.0, 5.0):
+        there = _crossed_pair(tmp_path, x, mode, swapped=False)
+        back = _crossed_pair(tmp_path, x, mode, swapped=True)
+        np.testing.assert_allclose(back, there, rtol=1e-8, atol=0.0)
+        levels = [
+            edge_diffraction.whole_early_stage(_crossed_room(tmp_path, x, mode, swapped))
+            for swapped in (False, True)
+        ]
+        np.testing.assert_allclose(levels[1], levels[0], rtol=0.0, atol=1e-4)
+
+
 #: A block's corner and a screen in one plane: the block on the side x <= 0, y >= 0 (its
 #: front in the plane y = 0, its side in x = 0), and a screen in the plane y = 0 from
 #: x = 4 m on; the corner's edge (x = 0) and the screen's end (x = 4 m) are upright.
@@ -2908,9 +3030,10 @@ def test_with_edge_paths_a_path_over_two_edges_in_one_plane_is_the_same_both_way
     on (EarlyStage._edge_paths): each path over the two edges (either order) has the same
     pressure from the source as, taken the other way round, from the listener, within
     1e-9 of it. Its wave comes to the second edge along the plane of that edge's faces,
-    where a plane wave's reflection factor is -1 at grazing incidence; there the face's
-    reflection is taken at the angle of the wave on to the listener side, as the path the
-    other way round takes it at its first edge (EdgeDiffraction._pair_waves). Each is at
+    where a plane wave's reflection factor is -1 at grazing incidence; the face's
+    reflection at the second edge of every path over two edges is taken at the angle of
+    the wave on to the listener side, as the path the other way round takes it at its
+    first edge (EdgeDiffraction._pair_waves), in the plane and off it alike. Each is at
     most 0.001 of the direct sound at 63 and 125 Hz, and 0 with rigid faces, as BTM's:
     BTM's path over a thin rigid screen's end with the way in or out in the screen's plane
     is 0, its coefficient there being 0 (validation/edge_diffraction.py, _beta). As the
@@ -2932,6 +3055,42 @@ def test_with_edge_paths_a_path_over_two_edges_in_one_plane_is_the_same_both_way
     for order, pressure in nearly.items():
         assert np.all(np.abs(pressure) <= 1e-5), order
     assert abs(float(edge_diffraction._beta(0.5, 2.0, np.pi, 1.0))) < 1e-12
+
+
+def test_with_edge_paths_two_edges_a_hair_out_of_one_plane_are_heard_as_in_it(
+    tmp_path: Path,
+) -> None:
+    """The scene of the test above (_IN_PLANE, faces absorbing 0.1, image sources, pressure
+    up to 500 Hz) with the screen moved out of the block's front plane by 1e-7 and 1e-5 m
+    either way, with the switch on (EarlyStage._edge_paths), first_order and
+    second_order: the whole early stage is the same both ways round within 1e-4 dB, and
+    within 0.01 dB of the level with the screen in the plane, up to 500 Hz. The face's
+    reflection at the second edge is taken the same way in the plane and off it
+    (EdgeDiffraction._pair_waves); taken at the angle of the wave from the first edge off
+    the plane, the level 1e-7 m off it was 0.95 dB above the level in it at 125 Hz, and
+    1.82 dB apart both ways round."""
+
+    def level(offset: float, mode: str, swapped: bool) -> np.ndarray:
+        quads = [list(quad) for quad in _IN_PLANE]
+        quads[2] = [(x, y + offset, z) for x, y, z in quads[2]]
+        source, listener = _IN_PLANE_SOURCE, _IN_PLANE_LISTENER
+        if swapped:
+            source, listener = listener, source
+        early = {"diffraction": mode, "method": "image_sources", "coherent_max_band_hz": 500}
+        name = f"off_plane_{offset}_{mode}_{swapped}"
+        room = edge_diffraction._room(
+            tmp_path, name, quads, source, listener, {"early": early}, absorption=0.1
+        )
+        room.scene.simulation.early._edge_paths = True
+        return edge_diffraction.whole_early_stage(room)[:4]
+
+    for mode in ("first_order", "second_order"):
+        in_plane = level(0.0, mode, False)
+        np.testing.assert_allclose(level(0.0, mode, True), in_plane, rtol=0.0, atol=1e-4)
+        for offset in (1e-7, -1e-7, 1e-5, -1e-5):
+            there, back = level(offset, mode, False), level(offset, mode, True)
+            np.testing.assert_allclose(back, there, rtol=0.0, atol=1e-4, err_msg=str(offset))
+            np.testing.assert_allclose(there, in_plane, rtol=0.0, atol=0.01, err_msg=str(offset))
 
 
 def _wall_in_line(y: float, on: bool) -> Room:
@@ -3698,7 +3857,9 @@ def test_with_edge_paths_a_plane_an_edge_stands_on_is_written_after_it_for_its_w
     (EarlyStage._edge_paths) both are written with the floor after the corner
     (EdgeDiffraction._standing_after), also with a wall perpendicular to the floor between
     the floor and the corner, and the ceiling, which comes next to the corner once the
-    floor is after it, ahead of the floor; a wall along the corner stays where it is. The
+    floor is after it, ahead of the floor; a wall along the corner stays where it is. Any
+    other edge's paths are written so too
+    (test_with_edge_paths_a_screen_on_the_ground_is_heard_alike_both_ways_round_in_energy). The
     paths over one corner have one diffracted wave either way
     (EdgeDiffraction._single_waves), and so do the paths over two corners at each corner
     a term is bent at (EdgeDiffraction._double_waves)."""
@@ -3774,7 +3935,38 @@ def test_with_edge_paths_the_level_goes_on_past_the_foot_of_an_edge_in_the_energ
     assert np.abs(change[1] - 0.5 * (change[0] + change[2])).max() < 0.004
 
 
-def test_with_edge_paths_a_reflection_past_an_edge_s_end_leaves_with_its_face_across_an_edge() -> (
+def test_with_edge_paths_a_screen_on_the_ground_is_heard_alike_both_ways_round_in_energy(
+    tmp_path: Path,
+) -> None:
+    """A screen 10 m long and 2 m high standing on a ground quad (faces absorbing 0.1,
+    second_order, reflections up to the second order, pressure up to 125 Hz), the source at
+    (-4, 1, 1) and the listener behind the screen at (10, 6, 0.5), past its end, or
+    (4, 4, 0.5): with the switch on (EarlyStage._edge_paths) the whole early stage is the
+    same both ways round within 0.01 dB in every band. The screen's ends stand on the
+    ground, and the ground is written after the edge, whatever the edge, for each path
+    over an edge off it next to the edge (EdgeDiffraction._standing_after): the paths
+    over the screen's top off the ground before or after it then fall in the same waves
+    from either end (Clusters.diffracted), whose paths add in pressure in the bands
+    above. With the ground written after the upright ends only, the paths over the top
+    fell in other waves taken one way round than the other, and the level was 2.5 dB
+    apart both ways round at 250 Hz and 0.83 dB at 1 kHz."""
+    screen = [(0.0, -5.0, 0.0), (0.0, 5.0, 0.0), (0.0, 5.0, 2.0), (0.0, -5.0, 2.0)]
+    ground = [(-40.0, -40.0, 0.0), (40.0, -40.0, 0.0), (40.0, 40.0, 0.0), (-40.0, 40.0, 0.0)]
+    early = {"max_order": 2, "diffraction": "second_order", "coherent_max_band_hz": 125}
+    source = (-4.0, 1.0, 1.0)
+    for listener in ((10.0, 6.0, 0.5), (4.0, 4.0, 0.5)):
+        levels = []
+        for way, (a, b) in enumerate(((source, listener), (listener, source))):
+            name = f"on_ground_{listener[0]}_{way}"
+            room = edge_diffraction._room(
+                tmp_path, name, [screen, ground], a, b, {"early": early}, absorption=0.1
+            )
+            room.scene.simulation.early._edge_paths = True
+            levels.append(edge_diffraction.whole_early_stage(room))
+        np.testing.assert_allclose(levels[1], levels[0], rtol=0.0, atol=0.01, err_msg=str(listener))
+
+
+def test_with_edge_paths_a_reflection_past_an_edge_s_end_stays_where_no_path_over_two_goes_on() -> (
     None
 ):
     """The street example's car near x = -41.61 m, heard in the garden, with the switch on
@@ -3782,13 +3974,14 @@ def test_with_edge_paths_a_reflection_past_an_edge_s_end_leaves_with_its_face_ac
     façade before it touch the top's line some 9 m past its end at x = 14 m. The rays
     that test them start just inside that end, and from there the façade reflects them;
     from the point on the line the reflection lies past the façade's end at x = -30 m,
-    across the edge there (edge 10), where the path over edges 10 and 14 takes it on. So
-    each such path is there exactly where its reflection seen from its point is on the
-    façade (EdgeDiffraction._combos, _chain_clear, _leaves_across): the path off the
-    façade alone from -41.6075 m on, the one off the ground and then the façade from
-    -41.6125 m on, and the level for cars 1 mm apart steps by less than 0.03 dB in every
-    band there. Judged from the rays' start alone those paths were there on both sides,
-    and the level stepped by 0.11 and 0.28 dB at 63 Hz."""
+    across the edge there (edge 10). No path over edges 10 and 14 goes on past the top's
+    end: the top crosses edge 10 more than the screen's upright end there does
+    (EdgeDiffraction._goes_past). So the ray decides (_combos, _chain_clear,
+    _face_from_point): the paths off the façade alone and off the ground and then the
+    façade are there on both sides of where the reflection seen from the point leaves
+    the façade (-41.6075 and -41.6125 m), and the level for cars 1 mm apart steps by
+    less than 0.03 dB in every band there. Judged from the point with no path over two
+    edges to take the reflection on, the level stepped by 0.12 and 0.26 dB at 63 Hz."""
     scene = _garden_scene("first_order")
     room = Room.from_scene(scene)
     levels, past = [], []
@@ -3809,49 +4002,26 @@ def test_with_edge_paths_a_reflection_past_an_edge_s_end_leaves_with_its_face_ac
                 if np.isclose(before[1], -6.0) and before[0] > -29.0:
                     over.append(int(paths.order[i]))
         past.append(sorted(over))
-    assert past == [[], [2], [2], [1, 2]]
+    assert past == [[1, 2, 2, 3]] * 4
     assert np.abs(levels[1] - levels[0]).max() < 0.03
     assert np.abs(levels[3] - levels[2]).max() < 0.03
 
 
 def _doorway_room(folder: Path, x: float) -> Room:
-    """A 10 x 8 x 3 m room with a doorway from x = 4 to 6 m in its wall y = 0, as high as
-    the room (an opening); the floor and the ceiling in three pieces that meet the
-    doorway's sides (test_transmission's doorway). The source at (3, 3, 1.5) and the
-    listener at (``x``, 2, 1.5); paths up to the third order, first_order, with the
-    switch on (EarlyStage._edge_paths)."""
-    xs, width, height = [0.0, 4.0, 6.0, 10.0], 8.0, 3.0
-    groups: dict[str, list] = {"walls": [], "door": [], "floor": [], "ceiling": []}
-    for x0, x1, name in zip(xs[:-1], xs[1:], ("walls", "door", "walls"), strict=True):
-        groups[name].append(((x0, 0, 0), (x1, 0, 0), (x1, 0, height), (x0, 0, height)))
-        groups["floor"].append(((x0, 0, 0), (x0, width, 0), (x1, width, 0), (x1, 0, 0)))
-        groups["ceiling"].append(
-            ((x0, 0, height), (x1, 0, height), (x1, width, height), (x0, width, height))
-        )
-    groups["walls"] += [
-        ((0, width, 0), (0, width, height), (10, width, height), (10, width, 0)),
-        ((0, 0, 0), (0, 0, height), (0, width, height), (0, width, 0)),
-        ((10, 0, 0), (10, width, 0), (10, width, height), (10, 0, height)),
-    ]
-    lines, faces = [], []
-    for name, quads in groups.items():
-        faces.append(f"g {name}")
-        for quad in quads:
-            base = len(lines)
-            lines += [f"v {a} {b} {c}" for a, b, c in quad]
-            faces.append("f " + " ".join(str(base + i + 1) for i in range(4)))
-    obj = folder / "doorway.obj"
-    obj.write_text("\n".join(lines + faces) + "\n")
-    hard = {"absorption": [0.05] * 8, "scattering": 0.05}
-    scene = Scene.model_validate(
-        {
-            "geometry": {"file": str(obj)},
-            "materials": {"hard": hard, "open": {"transmission": 1}},
-            "assignments": {"walls": "hard", "floor": "hard", "ceiling": "hard", "door": "open"},
-            "sources": [{"name": "s", "position": [3.0, 3.0, 1.5]}],
-            "listeners": [{"name": "l", "position": [x, 2.0, 1.5]}],
-            "simulation": {"seed": 3, "early": {"max_order": 3, "diffraction": "first_order"}},
-        }
+    """test_transmission's doorway room (_doorway: a 10 x 8 x 3 m room with a doorway from
+    x = 4 to 6 m in its wall y = 0, as high as the room), as its
+    test_no_step_where_a_reflection_crosses_a_doorway_s_side takes it: the source at
+    (3, 3, 1.5) and the listener at (``x``, 2, 1.5), paths up to the third order,
+    first_order; with the switch on (EarlyStage._edge_paths)."""
+    from test_transmission import _doorway, _flat, _scene
+
+    scene = _scene(
+        _doorway(folder / "doorway.obj"),
+        {"hard": _flat(0.05, scattering=0.05), "open": {"transmission": 1}},
+        {"walls": "hard", "floor": "hard", "ceiling": "hard", "door": "open"},
+        {"l": [x, 2.0, 1.5]},
+        source=[3.0, 3.0, 1.5],
+        early={"max_order": 3, "diffraction": "first_order"},
     )
     room = Room.from_scene(scene)
     room.scene.simulation.early._edge_paths = True
@@ -3868,19 +4038,15 @@ def test_with_edge_paths_a_reflection_past_an_edge_s_end_stays_where_its_face_en
     (the floor) lies past the room's corner with the end wall, where no edge bounds the
     ceiling and no path over edges takes it on: with the switch on
     (EarlyStage._edge_paths) the ray from just inside the line's end decides, as without
-    it, and those paths stay (_leaves_across). Judged from the point they went, and the
+    it, and those paths stay (_crossed_edge). Judged from the point they went, and the
     level for listeners 2 mm apart where the reflection off the wall crosses the
-    doorway's side (test_transmission's
-    test_no_step_where_a_reflection_crosses_a_doorway_s_side) stepped by 0.13 dB at
-    63 Hz; it steps by less than 0.1 dB in every band."""
-    from acoustic_spaces.engine.diffraction import _leaves_across
+    doorway's side stepped by 0.13 dB at 63 Hz (test_transmission's
+    test_no_step_where_a_reflection_crosses_a_doorway_s_side, which runs with the switch
+    on too)."""
+    from acoustic_spaces.engine.diffraction import _crossed_edge
 
-    levels = []
-    for x in (7.999, 8.001):
-        room = _doorway_room(tmp_path, x)
-        paths = early_paths(room)
-        levels.append(10.0 * np.log10(total_energy(paths)))
-    assert np.abs(levels[1] - levels[0]).max() < 0.1
+    room = _doorway_room(tmp_path, 8.001)
+    paths = early_paths(room)
     past = []
     for i in np.flatnonzero(paths.diffracted):
         points = np.asarray(paths.points[i])
@@ -3891,13 +4057,13 @@ def test_with_edge_paths_a_reflection_past_an_edge_s_end_stays_where_its_face_en
         [[6.6, 0.0, 3.0], [10.0, 1.3, 0.0], [10.0, 1.3, 0.0]],
     ]
     # The ceiling ends at the corner with the end wall, the wall y = 0 at the doorway's
-    # side, an edge.
+    # side, an edge (upright at x = 6).
     model = TraceModel.from_room(room)
     edges = find_edges(model)
     normal, offset = model.plane_normal, model.plane_offset
     ceiling = np.flatnonzero((normal[:, 2] < -0.999) & np.isclose(-offset, 3.0))[0]
     wall = np.flatnonzero((np.abs(normal[:, 1]) > 0.999) & np.isclose(offset, 0.0))[0]
-    leaves = _leaves_across(
+    crossed = _crossed_edge(
         model,
         edges,
         np.array([ceiling, wall]),
@@ -3905,7 +4071,9 @@ def test_with_edge_paths_a_reflection_past_an_edge_s_end_stays_where_its_face_en
         np.array([[10.3, 1.4, 3.0], [5.0, 0.0, 1.5]]),
         1e-9 * 10.0,
     )
-    assert leaves.tolist() == [False, True]
+    assert crossed[0] == -1
+    assert np.allclose(edges.start[crossed[1], :2], [6.0, 0.0])
+    assert np.allclose(edges.end[crossed[1], :2], [6.0, 0.0])
 
 
 def test_with_edge_paths_a_path_over_one_edge_that_a_path_over_two_continues_is_a_row() -> None:

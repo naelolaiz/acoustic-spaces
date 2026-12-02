@@ -1095,8 +1095,9 @@ class EdgeFade:
         """What :meth:`_paths`, :meth:`_all_missed` and :meth:`_missed_images` keep of
         the candidate specular paths at ``listener``, with ``paths`` found there, up to
         ``max_delay_s``: ``paths``, ``listener``, ``max_delay_s``, and ``missed`` and
-        ``images`` by order, and ``groups`` and ``singles`` (:meth:`_singles_at`) once
-        made. Kept for the listener, paths and delay last asked about only."""
+        ``images`` by order, and ``groups``, ``singles`` (:meth:`_singles_at`) and
+        ``double_pairs`` (:meth:`_double_pairs`) once made. Kept for the listener, paths
+        and delay last asked about only."""
         kept = self._listener_paths
         if (
             kept is None
@@ -2153,7 +2154,9 @@ class EdgeFade:
         mirrored in the planes before the first edge, the wave's face and the planes
         between; at the second, over the first to the listener side mirrored in the
         planes between, the wave's face and those after the second. ``seen`` is its chain
-        among ``singles`` (from :meth:`_singles`), as the rays find it. ``has`` is that
+        among ``singles`` (from :meth:`_singles`), as the rays find it: its row in
+        ``singles["chains"]``, or for one neither module finds (``singles["lower"]``,
+        :meth:`_lower_singles`) the number of those rows and its row there. ``has`` is that
         too, but with edge_paths, for a path of the edge diffraction's kinds
         (:meth:`covered`) that it tried (:meth:`_tried`): its row in the edge
         diffraction's record of the paths over one edge it evaluated

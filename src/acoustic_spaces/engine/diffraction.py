@@ -173,6 +173,12 @@ _CLOSING_DEG = 5.0
 #: Two edges that meet at a corner rise alike where the sines of their slopes differ
 #: by no more than this (the pieces of a level top that bends).
 _LEVEL = 1e-6
+#: Two edges that meet at a corner cross a third edge alike where the sines of the
+#: angles they make with it differ by no more than this.
+_CROSSING = 1e-6
+#: Two planes are parallel where the cosine of the angle between their normals is
+#: within this of 1.
+_PARALLEL = 1e-6
 #: The four terms of the wedge coefficient (:func:`wedge_terms`) belong to these waves:
 #: the incident wave (0), the reflection off face 0 (1) and that off face n (2).
 _TERM_WAVE = np.array([0, 0, 2, 1])
@@ -922,6 +928,18 @@ def _leaving(edges: Edges, edge, end, other) -> tuple[np.ndarray, np.ndarray]:
     return into, np.where(first[:, None], edges.direction[other], -edges.direction[other])
 
 
+def _crosses_more(edges: Edges, edge, other, along) -> np.ndarray:
+    """(n,) whether each ``edge`` (n,) crosses a line along ``along`` (n, 3, unit) more
+    than ``other`` (n,), the edge it meets at a corner: the sine of the angle it makes
+    with the line is larger than that of ``other`` by more than :data:`_CROSSING`."""
+
+    def sine(e):
+        cosine = np.einsum("ij,ij->i", edges.direction[e], along)
+        return np.sqrt(np.maximum(1.0 - cosine**2, 0.0))
+
+    return sine(np.asarray(edge)) > sine(np.asarray(other)) + _CROSSING
+
+
 def vertices(edges: Edges, tol: float):
     """The corners of solids that edges fade at: points where two or more edges of solid
     wedges (not thin screens, whose corners :func:`corners` has) end, each fading there
@@ -1111,6 +1129,26 @@ def _seen_angle(into, onward, inward, way) -> tuple[np.ndarray, np.ndarray]:
     seen = np.where(a * b <= 0.0, np.abs(a) + np.abs(b), 2.0 * np.pi - np.abs(a - b))
     norms = np.column_stack([np.linalg.norm(x, axis=1) for x in (u, v, w)])
     return seen, norms.min(axis=1) < 1e-6
+
+
+def _standing_planes(model: TraceModel, edges: Edges, tol: float) -> np.ndarray:
+    """(P,) whether some edge of ``edges`` stands on each plane of ``model``: the plane
+    closes an end of the edge (``edges.closed``, where the edge goes on as its image), lies
+    across the edge's line (within _CLOSING_DEG of it) and holds that end within ``tol``
+    (as :func:`end_fades` takes the ends)."""
+    out = np.zeros(len(model.plane_normal), dtype=bool)
+    if edges.closed is None:
+        return out
+    closing = math.cos(math.radians(_CLOSING_DEG))
+    normal, offset = model.plane_normal, model.plane_offset
+    for end, point in enumerate((edges.start, edges.end)):
+        rows = np.flatnonzero(edges.closed[:, end])
+        for begin in range(0, len(rows), 512):
+            part = rows[begin : begin + 512]
+            holds = np.abs(products.product(point[part], normal.T) - offset[None, :]) <= tol
+            across = np.abs(products.product(edges.direction[part], normal.T)) >= closing
+            out |= np.any(holds & across, axis=0)
+    return out
 
 
 def _closed_ends(model: TraceModel, points, outward, sides, tol) -> np.ndarray:
@@ -1406,8 +1444,9 @@ class EdgeDiffraction:
     paths over edges count by their own boundaries, each in its own geometry (a switch
     while they are built): so far, the paths over two edges in turn fade out past the
     ends of their edges where those fade, as the paths over one edge do, except past
-    the end of the edge that rises more at a corner (:attr:`two_past`,
-    :meth:`_pair_geometry`, :meth:`_pair_waves`), and their geometric waves continue
+    the end of the edge that crosses the path's other edge more at a corner, where
+    they fade out up to that end (:meth:`_goes_past`, :meth:`_pair_geometry`,
+    :meth:`_pair_waves`), and their geometric waves continue
     the paths over one edge past the ends of theirs too (:meth:`_alone`); and a wave's
     term counts on both sides of its boundary where the path without the edge is one
     the early stage would follow, on neither where it is not (:meth:`_count`), which the
@@ -1486,14 +1525,11 @@ class EdgeDiffraction:
         #: itself, and with edge_paths fade out near it (thin_ends): a thin screen's, not
         #: a solid's.
         self.two_fade = (self.fades > 0.0) & thin_ends(model, self.edges)
-        #: (E, 2) those of them past which, with edge_paths, paths over two edges go on
-        #: and fade out (_pair_geometry): not an end at a corner where the edge rises more
-        #: than the edge it meets there (a screen's upright end edge at its top, not the
-        #: top), past which no such path is, as on that end itself (_pair_waves).
-        other = self.edges.corner
-        rise = np.abs(self.edges.direction[:, 2])
-        rise_other = np.where(other >= 0, rise[np.maximum(other, 0)], 0.0)
-        self.two_past = self.two_fade & ~((other >= 0) & (rise[:, None] > rise_other + _LEVEL))
+        #: (P,) with edge_paths, whether some edge stands on each plane
+        #: (:func:`_standing_planes`, :meth:`_standing_after`); None without.
+        self.standing = None
+        if self.edge_paths:
+            self.standing = _standing_planes(model, self.edges, 1e-6 * self.size)
         self.corner_off = corners(self.edges)[1]
         #: The corners of solids the edges fade at (vertices): (E, 2) each end's vertex
         #: or -1, its edges, their ends, and the ray start off it.
@@ -2144,46 +2180,18 @@ class EdgeDiffraction:
                 hit, where, face = _reflect(
                     self.model, begin, target, through, ends[via], beside[via]
                 )
-                # Where the edge's point lies no farther from the plane the path is to
-                # reflect off than the ray starts from the point, the ray's start does not
-                # stand for the point: the ray can meet a face of that plane (a roof level
-                # with a barrier's top) where the path does not reflect. The path reflects
-                # where the line from the point to the image crosses the plane, at the
-                # point itself where that lies in the plane (the ground an upright edge
-                # stands on), and counts if a face of the plane lies there. From a point
-                # beyond the plane no line crosses it: the point, off every face, is tried.
-                at_edge = point[via]
-                normal = self.model.plane_normal[through]
-                height = np.einsum("ij,ij->i", normal, at_edge) - self.model.plane_offset[through]
-                beyond = np.einsum("ij,ij->i", normal, target) - self.model.plane_offset[through]
-                across = (height * beyond < 0.0) & (np.abs(height) > tolerance)
-                share = np.where(across, height / np.where(across, height - beyond, 1.0), 0.0)
-                crossing = at_edge + share[:, None] * (target - at_edge)
-                recheck = hit & (np.abs(height) <= offset)
-                # Farther off, a ray that starts beside the point stands for it unless the
-                # line from its start meets the plane off the face that the line from the
-                # point crosses it on: near grazing incidence the two cross the plane far
-                # apart (6.6 mm inside a roof's end and 17.5 cm past it, from a screen's top
-                # 0.43 mm above the roof's plane with the source 1 cm above it and the ray
-                # 0.1 mm above the top). A ray from inside an end of the edge, for a point
-                # near or past that end, still decides; with edge_paths, unless the line
-                # from the point meets the plane off its faces and on the way there from
-                # the ray's face crosses an edge that bounds a face of the plane
-                # (_leaves_across): the path over that edge and this one takes the
-                # reflection on there. Where the faces end at a corner of the room,
-                # which is no edge, the ray decides.
-                far = hit & across & ~recheck
-                past = far & (ahead != 0.0) & self.edge_paths
-                far = np.flatnonzero(far & ((ahead == 0.0) | self.edge_paths))
-                if len(far):
-                    recheck[far[~_over(self.model, face[far], crossing[far])]] = True
-                for i in np.flatnonzero(recheck):
-                    hit[i] = _face_at(self.model, int(through[i]), crossing[i], tolerance) >= 0
-                left = np.flatnonzero(past & ~hit)
-                if len(left):
-                    hit[left] = ~_leaves_across(
-                        self.model, edges, through[left], where[left], crossing[left], tolerance
-                    )
+                hit = self._face_from_point(
+                    hit,
+                    face,
+                    where,
+                    through,
+                    edge[via],
+                    t_k[via],
+                    point[via],
+                    target,
+                    ahead,
+                    tolerance,
+                )
                 ok[via] &= hit
                 rows = np.flatnonzero(via)
                 second = (kind[via] == 3) & (image_kind == 2)
@@ -2214,6 +2222,63 @@ class EdgeDiffraction:
             "t_k": t_k[sel],
             "t_line": t_line[sel],
         }
+
+    def _face_from_point(self, hit, face, met, plane, edge, t, at_edge, target, ahead, tolerance):
+        """``hit`` (n,), whether each ray found its path off a face of ``plane`` (n,) (at
+        ``met`` (n, 3), on ``face`` (n,)), with the paths whose ray's start does not stand
+        for the point ``at_edge`` (n, 3) on ``edge`` (n,), ``t`` (n,) along its line,
+        looked at again from the point, the path going on to ``target`` (n, 3: the image
+        it reflects towards), its ray starting ``ahead`` (n,) along the edge from the
+        point (0 inside the edge's ends).
+
+        Where the point lies no farther from the plane than the ray starts from it, the
+        ray's start does not stand for the point: the ray can meet a face of the plane (a
+        roof level with a barrier's top) where the path does not reflect. The path
+        reflects where the line from the point to the image crosses the plane, at the
+        point itself where that lies in the plane (the ground an upright edge stands on),
+        and counts if a face of the plane lies there. From a point beyond the plane no
+        line crosses it: the point, off every face, is tried.
+
+        Farther off, a ray that starts beside the point stands for it unless the line from
+        its start meets the plane off the face that the line from the point crosses it on:
+        near grazing incidence the two cross the plane far apart (6.6 mm inside a roof's
+        end and 17.5 cm past it, from a screen's top 0.43 mm above the roof's plane with
+        the source 1 cm above it and the ray 0.1 mm above the top). A ray from inside an
+        end of the edge, for a point near or past that end, still decides; with
+        edge_paths, unless the line from the point meets the plane off its faces and on
+        the way there from the ray's face crosses an edge that bounds a face of the plane
+        (:func:`_crossed_edge`), and paths over that edge and this one go on past this
+        edge's end nearer the point (:meth:`_goes_past`): the path over the two takes the
+        reflection on there. Where the faces end at a corner of the room, which is no
+        edge, or no path over the two goes on past the end, the ray decides."""
+        model = self.model
+        normal = model.plane_normal[plane]
+        height = np.einsum("ij,ij->i", normal, at_edge) - model.plane_offset[plane]
+        beyond = np.einsum("ij,ij->i", normal, target) - model.plane_offset[plane]
+        across = (height * beyond < 0.0) & (np.abs(height) > tolerance)
+        share = np.where(across, height / np.where(across, height - beyond, 1.0), 0.0)
+        crossing = at_edge + share[:, None] * (target - at_edge)
+        recheck = hit & (np.abs(height) <= self.offset)
+        far = hit & across & ~recheck
+        past = far & (ahead != 0.0) & self.edge_paths
+        far = np.flatnonzero(far & ((ahead == 0.0) | self.edge_paths))
+        if len(far):
+            recheck[far[~_over(model, face[far], crossing[far])]] = True
+        for i in np.flatnonzero(recheck):
+            hit[i] = _face_at(model, int(plane[i]), crossing[i], tolerance) >= 0
+        left = np.flatnonzero(past & ~hit)
+        if len(left):
+            crossed = _crossed_edge(
+                model, self.edges, plane[left], met[left], crossing[left], tolerance
+            )
+            hit[left] = crossed < 0
+            on = np.flatnonzero(crossed >= 0)
+            if len(on):
+                rows, other = left[on], self.edges.direction[crossed[on]]
+                end = (t[rows] > 0.5 * self.edges.length[edge[rows]]).astype(np.int64)
+                goes = self._goes_past(edge[rows], other)[np.arange(len(on)), end]
+                hit[rows] = ~goes
+        return hit
 
     def _chain_clear(self, points, planes, edges, t):
         """Whether each path over edges in turn is unobstructed, with each reflection on
@@ -2303,31 +2368,18 @@ class EdgeDiffraction:
             hit, met, face = _reflect_all(
                 model, begin, images, through, target, holding[edge[rows]]
             )
-            # Where the ray's start does not stand for the edge's point, the face of the
-            # plane next to the edge is looked for where the line from the point to the
-            # image crosses the plane; with edge_paths, near or past an end of the edge,
-            # where that line meets the plane off its faces across an edge that bounds
-            # one of them (_combos).
-            at_edge = points[rows, j + 1]
-            normal = model.plane_normal[plane]
-            height = np.einsum("ij,ij->i", normal, at_edge) - model.plane_offset[plane]
-            beyond = np.einsum("ij,ij->i", normal, images[:, 0]) - model.plane_offset[plane]
-            across = (height * beyond < 0.0) & (np.abs(height) > tolerance)
-            share = np.where(across, height / np.where(across, height - beyond, 1.0), 0.0)
-            crossing = at_edge + share[:, None] * (images[:, 0] - at_edge)
-            recheck = hit & (np.abs(height) <= offset)
-            far = hit & across & ~recheck
-            past = far & (ahead != 0.0) & self.edge_paths
-            far = np.flatnonzero(far & ((ahead == 0.0) | self.edge_paths))
-            if len(far):
-                recheck[far[~_over(model, face[far, 0], crossing[far])]] = True
-            for i in np.flatnonzero(recheck):
-                hit[i] = _face_at(model, int(plane[i]), crossing[i], tolerance) >= 0
-            left = np.flatnonzero(past & ~hit)
-            if len(left):
-                hit[left] = ~_leaves_across(
-                    model, self.edges, plane[left], met[left, 0], crossing[left], tolerance
-                )
+            hit = self._face_from_point(
+                hit,
+                face[:, 0],
+                met[:, 0],
+                plane,
+                edge[rows],
+                t[rows, j],
+                points[rows, j + 1],
+                images[:, 0],
+                ahead,
+                tolerance,
+            )
             ok[rows] = hit
             where[rows[:, None], leg, order[rows]] = met
             faces[rows[:, None], leg, order[rows]] = face
@@ -3324,34 +3376,31 @@ class EdgeDiffraction:
     def _standing_after(self, edge, before, after) -> tuple[np.ndarray, np.ndarray]:
         """The planes of paths over ``edge`` (C,) before it, ``before`` (C, m: from the
         source on, -1 for none), and after it, ``after`` (C, k: from the edge on), with
-        each plane the edge stands on that comes next to the edge before it (past planes
-        perpendicular to it, as the early stage swaps them) written next to it after it,
-        for the path's diffracted wave. Returns the planes before (C, m) and after
-        (C, m + k), each run first and -1 after it.
+        each plane some edge stands on (:attr:`standing`) that comes next to the edge
+        before it (past planes perpendicular to it, as the early stage swaps them)
+        written next to it after it, for the path's diffracted wave. Returns the planes
+        before (C, m) and after (C, m + k), each run first and -1 after it.
 
-        A plane the edge stands on closes an end of it, where the edge goes on as its
-        image (Edges.closed): the plane is across the edge's line and holds that end.
-        Past that end the path over the edge's image, off that plane just before it, is
-        the path over the edge off the plane just after it, mirrored in the plane: the
-        two touch the end at one point, and are one wave from one image of the source to
-        one image of the listener (the source's image without the plane, the listener's
-        with it). Leaving a plane out may bring another the edge stands on next to it
-        (its other end's): that one is written before it."""
-        model, edges = self.model, self.edges
+        A plane an edge stands on closes an end of it, where the edge goes on as its
+        image (Edges.closed). Past that end the path over the edge's image, off that
+        plane just before it, is the path over the edge off the plane just after it,
+        mirrored in the plane: the two touch the end at one point, and are one wave from
+        one image of the source to one image of the listener (the source's image without
+        the plane, the listener's with it). The paths over every other edge off that
+        plane are written alike: the waves whose paths over an edge run from the same
+        images are one wave whatever the edge (Clusters.diffracted), and with the plane
+        after the edge whichever way round the path is taken, the paths in each wave are
+        the same both ways round. Leaving a plane out may bring another such plane next
+        to the edge (the one at its other end): that one is written before it.
+
+        Its reach: whether a plane's paths are written so depends on whether any edge of
+        the model stands on it, not on how far that edge is from the path."""
+        model = self.model
         before = _packed(np.asarray(before, dtype=np.int64))
         after = np.asarray(after, dtype=np.int64)
         moved = []
-        closing = math.cos(math.radians(_CLOSING_DEG))
-        tol = 1e-6 * self.size  # as end_fades takes the ends
         while True:
-            plane = np.maximum(before, 0)
-            normal, offset = model.plane_normal[plane], model.plane_offset[plane]
-            across = np.abs(np.einsum("cmi,ci->cm", normal, edges.direction[edge])) >= closing
-            stands = np.zeros(before.shape, dtype=bool)
-            for end, point in enumerate((edges.start, edges.end)):
-                holds = np.abs(np.einsum("cmi,ci->cm", normal, point[edge]) - offset) <= tol
-                stands |= self.closed[edge, end][:, None] & holds
-            stands &= across & (before >= 0)
+            stands = (before >= 0) & self.standing[np.maximum(before, 0)]
             rows = np.flatnonzero(stands.any(axis=1))
             if len(rows):
                 stands[rows] &= _next_to(model, before[rows], True)
@@ -3668,8 +3717,9 @@ class EdgeDiffraction:
         point round the first (``rho_21``,
         ``phi_21``) and the first's round the second (``rho_12``, ``phi_12``), and ``ok``,
         whether each path is there by ``max_delay_s``: on each edge (with ``edge_paths``,
-        or on its line past an end where paths over two edges go on, ``two_past``, within
-        the reach of their fade, ``reach1`` and ``reach2``, given only then), each edge in
+        or on its line past an end where paths over two edges go on, ``past1`` and
+        ``past2`` (C, 2, :meth:`_goes_past`), within the reach of their fade, ``reach1``
+        and ``reach2``, all four given only then), each edge in
         the open side of the other, not along a screen's plane on to an edge whose faces
         are not in it, and unobstructed. Without ``planes``, None where no path is left
         before a test of its legs.
@@ -3754,7 +3804,7 @@ class EdgeDiffraction:
         ok &= in_21 & (rho_21 > tolerance) & in_12 & (rho_12 > tolerance)
         if self.edge_paths:
             # The path touches each edge, or its line past an end where paths over two
-            # edges go on (two_past) within the reach of their fade (_fade_reach), as a
+            # edges go on (_goes_past) within the reach of their fade (_fade_reach), as a
             # path over one edge does (_reach); its share of the path fades out there
             # (_pair_waves). The reach at each edge is that of the path over the edge
             # alone that the path over both continues where the other edge's wave is on
@@ -3765,8 +3815,10 @@ class EdgeDiffraction:
             sin2 = rho_12 / np.maximum(r1, 1e-300)
             reach1 = _fade_reach(r0, r1 + r2, sin1, self.k_min)
             reach2 = _fade_reach(r0 + r1, r2, sin2, self.k_min)
-            for t, e, reach in ((t1, e1, reach1), (t2, e2, reach2)):
-                length, fades = edges.length[e], self.two_past[e]
+            d12 = d1 if planes is None else _turned(model, d1, between)
+            past1, past2 = self._goes_past(e1, d21), self._goes_past(e2, d12)
+            for t, e, reach, fades in ((t1, e1, reach1, past1), (t2, e2, reach2, past2)):
+                length = edges.length[e]
                 ok &= (
                     ((t >= 0.0) & (t <= length))
                     | (fades[:, 0] & (t < 0.0) & (t >= -reach))
@@ -3854,8 +3906,35 @@ class EdgeDiffraction:
             "faces": faces,
         }
         if self.edge_paths:
-            geometry.update(reach1=reach1, reach2=reach2)
+            geometry.update(reach1=reach1, reach2=reach2, past1=past1, past2=past2)
         return geometry
+
+    def _goes_past(self, edge, other) -> np.ndarray:
+        """(C, 2) whether, with edge_paths, paths over two edges go on past each end of
+        ``edge`` (C,) and fade out there (:meth:`_pair_geometry`, :meth:`_pair_waves`),
+        the path's other edge running along ``other`` (C, 3) as ``edge`` sees it (through
+        the planes between): at an end where they fade (two_fade), but not at a corner
+        where ``edge`` crosses the other edge of the path more than the edge it meets
+        there does (:func:`_crosses_more`), as an upright screen end does for a path over
+        a top and then that end: no such path is past that end, and on the end itself
+        none is there. The edge that crosses the path's other edge less (the screen's top)
+        keeps them; where the two cross it alike, both do.
+
+        The rule depends on the corner and the path's two edges only, so it is the same
+        however the scene is turned. Its reach: it changes over where the two edges at
+        the corner cross the path's other edge alike (a top at 45 degrees to a screen's
+        corner); a path over two crossed edges is left out past the corner, where its
+        value would not be that of the edges' integrals (validation.md, Corners of
+        edges)."""
+        edges = self.edges
+        meets = edges.corner[edge]
+        out = self.two_fade[edge].copy()
+        for end in (0, 1):
+            rows = np.flatnonzero(out[:, end] & (meets[:, end] >= 0))
+            if len(rows):
+                more = _crosses_more(edges, edge[rows], meets[rows, end], other[rows])
+                out[rows[more], end] = False
+        return out
 
     def _pair_waves(
         self, pair: dict, source, listener, rho_from, phi_from, rho_to, phi_to, alone, radiated
@@ -3912,13 +3991,19 @@ class EdgeDiffraction:
         # side), or gives the rest of it (3/2, on the dark side, where that path is
         # missing), as at a square corner, whatever the corner's angle. A piece of a top
         # that rises from the corner on the open side of the other goes on past the way,
-        # and each edge gives the corner's share.
+        # and each edge gives the corner's share. With edge_paths the edge whose path is
+        # left out there is the one past whose end no path over two edges goes on
+        # (_goes_past: the one that crosses the path's other edge more, whichever side
+        # it leaves the corner on), and the other is the one that crosses it less.
         at_end = []
         sources = np.broadcast_to(source, p1.shape)
         listeners = np.broadcast_to(listener, p2.shape)
-        for before, point, after, t, e in (
-            (sources, p1, p21, t1, e1),
-            (p12, p2, listeners, t2, e2),
+        crossing = [(None, None), (None, None)]
+        if self.edge_paths:
+            d12 = d1 if between is None else _turned(model, d1, between)
+            crossing = [(d21, pair["past1"]), (d12, pair["past2"])]
+        for (before, point, after, t, e), (across, past) in zip(
+            ((sources, p1, p21, t1, e1), (p12, p2, listeners, t2, e2)), crossing, strict=True
         ):
             ends = np.column_stack([t == 0.0, t == edges.length[e]]) & self.two_fade[e]
             at = ends.any(axis=1)
@@ -3928,9 +4013,14 @@ class EdgeDiffraction:
             into, onward = _leaving(edges, e, end, o)
             behind = np.einsum("ij,ij->i", into, edges.along[o]) > 0.0
             behind_other = np.einsum("ij,ij->i", onward, edges.along[e]) > 0.0
-            rise, rise_other = np.abs(into[:, 2]), np.abs(onward[:, 2])
-            ok &= ~((other >= 0) & (rise > rise_other + _LEVEL) & behind)
-            kept = (other >= 0) & (rise_other > rise + _LEVEL) & behind_other
+            if self.edge_paths:
+                goes_on = np.take_along_axis(past, end[:, None], axis=1)[:, 0]
+                ok &= ~((other >= 0) & ~goes_on)
+                kept = (other >= 0) & _crosses_more(edges, o, e, across) & behind_other
+            else:
+                rise, rise_other = np.abs(into[:, 2]), np.abs(onward[:, 2])
+                ok &= ~((other >= 0) & (rise > rise_other + _LEVEL) & behind)
+                kept = (other >= 0) & (rise_other > rise + _LEVEL) & behind_other
             hidden = np.where(other >= 0, corner_shares(edges, e, end, after - point), 0.5)
             hidden = np.where(kept, 0.25, hidden)
             through = _through(model, edges, e, before, point, after, tolerance)
@@ -3949,7 +4039,10 @@ class EdgeDiffraction:
             # it, and before that) and how far past an end the edge's fade reaches.
             lines = [
                 tuple(pair[key][sel] for key in keys)
-                for keys in (("t1", "t_line1", "reach1"), ("t2", "t_line2", "reach2"))
+                for keys in (
+                    ("t1", "t_line1", "reach1", "past1"),
+                    ("t2", "t_line2", "reach2", "past2"),
+                )
             ]
         r0, r1, r2 = r0[sel], r1[sel], r2[sel]
         phi_21, rho_21, phi_12, rho_12 = phi_21[sel], rho_21[sel], phi_12[sel], rho_12[sel]
@@ -4083,20 +4176,17 @@ class EdgeDiffraction:
         # the two, so that the path is the same both ways round.
         kl1, kl2 = k * length1[:, None, None], k * length2[:, None, None]
         factors1 = self._face_factors(e1, sin1, phi_s1)
-        factors2 = self._face_factors(e2, sin2, phi_12)
-        if self.edge_paths:
-            # Where the first edge's point lies in the plane of a face of the second (two
-            # edges in one plane), the wave comes to the second edge along that plane and
-            # meets the face at grazing incidence, where a plane wave's reflection factor
-            # turns over to -1. Taken the other way round, the path leaves that edge first,
-            # along the plane, and the face's reflection is taken at the angle of the wave
-            # from the other side. So there it is taken at the angle of the wave that goes
-            # on to the listener side: the same both ways round.
-            planar = _in_face_planes(n2, rho_12, phi_12, tolerance)
-            rows = np.flatnonzero(planar.any(axis=1))
-            if len(rows):
-                onward = self._face_factors(e2[rows], sin2[rows], phi_r2[rows])
-                factors2[rows] = np.where(planar[rows, :, None, None], onward, factors2[rows])
+        # The faces of the first edge reflect at the angle of the wave from the source
+        # side. Without edge_paths those of the second reflect at the angle of the wave
+        # from the first edge; with edge_paths at the angle of the wave on to the listener
+        # side, as the path the other way round takes them at its first edge: the same
+        # both ways round, and the same on a face's reflection boundary, where the two
+        # angles are one. Where the first edge's point lies in the plane of a face of the
+        # second (two edges in one plane) the wave from it meets that face at grazing
+        # incidence, where a plane wave's reflection factor turns over to -1; the angle
+        # on to the listener side does not, so the value there is that just off the
+        # plane on either side.
+        factors2 = self._face_factors(e2, sin2, phi_r2 if self.edge_paths else phi_12)
         # The wave along a face between the two edges (see _along_faces).
         loss = self._along_faces(factors1, factors2, e1, e2, leave, graze, r1)
         forward = _phase_curvature(n1, phi_21, phi_s1, kl1, factors1, angle1)
@@ -4122,8 +4212,22 @@ class EdgeDiffraction:
         # On a boundary of each (the source, both edges and the listener in the plane of
         # the face they share) it is as just off the second's, the listener side moved
         # off it, as _in_front decides the side there.
-        near1 = _share(kl1, angle1).min(axis=1)
-        near2 = _share(kl2, angle2).min(axis=1)
+        if self.edge_paths:
+            # Taken the other way round, the path has the second edge's distance parameter
+            # for the listener's wave (back_kl) and the first edge's (back1) for the
+            # second edge's wave, whose radii are r1 across the path and r1 + r2 along it,
+            # seen in the plane through the path and the first edge. Unless the edges are
+            # parallel these differ from the parameters above, so how near each boundary
+            # is, is taken with the geometric mean of the two: the same both ways round.
+            rho_1 = 1.0 / (qa / r1 + (1.0 - qa) / (r1 + r2))
+            back1 = (
+                r0 * (rho_1 + r0) * r1 * (r1 + r2) * sin1**2 / (rho_1 * (r0 + r1) * (r0 + r1 + r2))
+            )
+            near1 = _share(np.sqrt(kl1 * k * back1[:, None, None]), angle1).min(axis=1)
+            near2 = _share(np.sqrt(kl2 * back_kl), angle2).min(axis=1)
+        else:
+            near1 = _share(kl1, angle1).min(axis=1)
+            near2 = _share(kl2, angle2).min(axis=1)
         bend1 = np.maximum(bend1, (1.0 - near1) * (flat - 1.0 / along[:, None, None]))
         bend2 = np.maximum(bend2, (1.0 - near2) * (flat - 1.0 / (r1 + r2)[:, None, None]))
         part = np.where(near1 + near2 > 0.0, near2 / np.maximum(near1 + near2, 1e-300), 1.0)
@@ -4154,6 +4258,34 @@ class EdgeDiffraction:
             * (r1 + r0)[:, None, None]
             / (r1[:, None, None] * (radius1 + r0[:, None, None]))
         )
+        if self.edge_paths:
+            # The parameters taken the other way round, with the same hand-off: the first
+            # edge's for the second edge's wave curved by radius1 across the path, the
+            # second edge's for the listener's wave curved by radius2, and the spreading
+            # of the second edge's wave after the first edge by its radius in the plane
+            # through the path and the first edge. Each edge's distance parameter and the
+            # path's spreading are the geometric means of the two ways round: the same
+            # both ways round for edges at any angle (for parallel edges the two ways
+            # agree). On each edge's boundaries the two ways have the same distance
+            # parameters and the same jump, that of the path over the other edge alone,
+            # and so has the mean.
+            s0, s1, s2 = r0[:, None, None], r1[:, None, None], r2[:, None, None]
+            rho_b = 1.0 / (qa[:, None, None] / radius1 + (1.0 - qa)[:, None, None] / (s1 + s2))
+            kl1_back = (
+                k
+                * s0
+                * (rho_b + s0)
+                * radius1
+                * (s1 + s2)
+                * (sin1**2)[:, None, None]
+                / (rho_b * (radius1 + s0) * (s0 + s1 + s2))
+            )
+            kl2_back = k * s2 * radius2 * (sin2**2)[:, None, None] / (radius2 + s2)
+            spreading_back = np.sqrt(rho_b / (s0 * (rho_b + s0)))
+            kl1, kl2 = np.sqrt(kl1 * kl1_back), np.sqrt(kl2 * kl2_back)
+            spreading = np.sqrt(spreading * spreading_back) * np.sqrt(
+                np.sqrt(s0 * (s0 + s1) / (s2 * (s2 + s1)))
+            )
         # Without edge_paths a path over two edges stops at the ends of its edges: it is
         # there on the edge and gone past its end. At a thin screen's end that fades
         # (thin_ends) it counts by half, midway between the two, as a path over one edge
@@ -4181,13 +4313,16 @@ class EdgeDiffraction:
             # (along_edge), each of its four terms its own part, by its boundary, with
             # the edge's distance parameter, which on the other edge's boundary is that
             # of the path over this edge alone, so that the two fade alike. On the end
-            # itself the half above stays. At a solid's end the path counts whole and
+            # itself the half above stays. At a corner's end past which no such path goes
+            # on (_goes_past) the end takes twice its part off: the share falls from the
+            # whole, well inside the edge, to nothing on the end itself, where the path is
+            # left out, as it is past it. At a solid's end the path counts whole and
             # stops there.
             edges_of_way = (
                 (at_end[0][0], lines[0], e1, n1, phi_21, phi_s1, kl1, sin1),
                 (at_end[1][0], lines[1], e2, n2, phi_r2, phi_12, kl2, sin2),
             )
-            for at, (half, (t, t_line, reach), e, n, phi, phi_before, kl, sin) in enumerate(
+            for at, (half, (t, t_line, reach, past), e, n, phi, phi_before, kl, sin) in enumerate(
                 edges_of_way
             ):
                 fades, length = self.two_fade[e], edges.length[e]
@@ -4201,7 +4336,7 @@ class EdgeDiffraction:
                     t_line[fading],
                     length[fading],
                     scale,
-                    fades[fading].astype(float),
+                    np.where(past[fading], 1.0, 2.0) * fades[fading],
                     reach[fading],
                     closed=self.closed[e[fading]],
                     alone=np.repeat(fades[fading][:, None, :], 4, axis=1),
@@ -4637,17 +4772,6 @@ def _on_faces(phi, rho, n, tolerance) -> np.ndarray:
     out = np.column_stack([phi * rho <= tolerance, (np.pi * n - phi) * rho <= tolerance])
     out[:, 1] &= ~out[:, 0]
     return out
-
-
-def _in_face_planes(n, rho, phi, tolerance) -> np.ndarray:
-    """(C, 2) whether points ``phi`` round edges open over ``n`` pi, ``rho`` from them,
-    lie in the plane of face 0 or of face n, on either side of the edge."""
-    return np.column_stack(
-        [
-            rho * np.abs(np.sin(phi)) <= tolerance,
-            rho * np.abs(np.sin(n * np.pi - phi)) <= tolerance,
-        ]
-    )
 
 
 def _beyond_faces(phi, rho, n, tolerance) -> np.ndarray:
@@ -5422,20 +5546,21 @@ def _reflect_all(model: TraceModel, start, images, planes, end, beside=None):
     return hit, points, faces
 
 
-def _leaves_across(model: TraceModel, edges: Edges, plane, inside, outside, tolerance):
-    """Whether the way in ``plane`` (n,) from each point of ``inside`` (n, 3) to the one
-    of ``outside`` (n, 3) crosses one of ``edges`` that bounds a face of that plane: the
-    edge lies in the plane within ``tolerance``, and one of its two faces lies in a plane
-    parallel to it (n,). Where the faces of the plane end at a corner of the room, in
-    the faces of another plane, no edge bounds them."""
-    out = np.zeros(len(plane), dtype=bool)
+def _crossed_edge(model: TraceModel, edges: Edges, plane, inside, outside, tolerance):
+    """(n,) the first of ``edges`` that the way in ``plane`` (n,) from each point of
+    ``inside`` (n, 3) to the one of ``outside`` (n, 3) crosses among those that bound a
+    face of that plane, or -1: the edge lies in the plane within ``tolerance``, and one
+    of its two faces lies in a plane parallel to it (:data:`_PARALLEL`). Where the faces
+    of the plane end at a corner of the room, in the faces of another plane, no edge
+    bounds them."""
+    out = np.full(len(plane), -1, dtype=np.int64)
     start, end = edges.start, edges.end
     for one in np.unique(plane):
         normal, level = model.plane_normal[one], model.plane_offset[one]
         lying = np.abs(np.einsum("ij,j->i", start, normal) - level) <= tolerance
         lying &= np.abs(np.einsum("ij,j->i", end, normal) - level) <= tolerance
         facing = np.abs(np.einsum("eij,j->ei", model.plane_normal[edges.plane], normal))
-        near = np.flatnonzero(lying & np.any(facing >= 1.0 - _LEVEL, axis=1))
+        near = np.flatnonzero(lying & np.any(facing >= 1.0 - _PARALLEL, axis=1))
         if not len(near):
             continue
         rows = np.flatnonzero(plane == one)
@@ -5451,7 +5576,11 @@ def _leaves_across(model: TraceModel, edges: Edges, plane, inside, outside, tole
         to_a, to_b = np.sum((a - c) * line, axis=2), np.sum((b - c) * line, axis=2)
         meets = (np.minimum(to_c, to_d) <= tolerance) & (np.maximum(to_c, to_d) >= -tolerance)
         meets &= (np.minimum(to_a, to_b) <= tolerance) & (np.maximum(to_a, to_b) >= -tolerance)
-        out[rows] = meets.any(axis=1)
+        # The share of the way at which it crosses each edge's line: the first one met.
+        gap = to_a - to_b
+        share = np.where(np.abs(gap) > 0.0, to_a / np.where(np.abs(gap) > 0.0, gap, 1.0), 0.0)
+        first = np.argmin(np.where(meets, share, np.inf), axis=1)
+        out[rows] = np.where(meets.any(axis=1), near[first], -1)
     return out
 
 
