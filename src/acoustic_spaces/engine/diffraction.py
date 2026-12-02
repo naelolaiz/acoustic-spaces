@@ -2166,12 +2166,24 @@ class EdgeDiffraction:
                 # apart (6.6 mm inside a roof's end and 17.5 cm past it, from a screen's top
                 # 0.43 mm above the roof's plane with the source 1 cm above it and the ray
                 # 0.1 mm above the top). A ray from inside an end of the edge, for a point
-                # near or past that end, still decides.
-                far = np.flatnonzero(hit & across & ~recheck & (ahead == 0.0))
+                # near or past that end, still decides; with edge_paths, unless the line
+                # from the point meets the plane off its faces and on the way there from
+                # the ray's face crosses an edge that bounds a face of the plane
+                # (_leaves_across): the path over that edge and this one takes the
+                # reflection on there. Where the faces end at a corner of the room,
+                # which is no edge, the ray decides.
+                far = hit & across & ~recheck
+                past = far & (ahead != 0.0) & self.edge_paths
+                far = np.flatnonzero(far & ((ahead == 0.0) | self.edge_paths))
                 if len(far):
                     recheck[far[~_over(self.model, face[far], crossing[far])]] = True
                 for i in np.flatnonzero(recheck):
                     hit[i] = _face_at(self.model, int(through[i]), crossing[i], tolerance) >= 0
+                left = np.flatnonzero(past & ~hit)
+                if len(left):
+                    hit[left] = ~_leaves_across(
+                        self.model, edges, through[left], where[left], crossing[left], tolerance
+                    )
                 ok[via] &= hit
                 rows = np.flatnonzero(via)
                 second = (kind[via] == 3) & (image_kind == 2)
@@ -2293,7 +2305,9 @@ class EdgeDiffraction:
             )
             # Where the ray's start does not stand for the edge's point, the face of the
             # plane next to the edge is looked for where the line from the point to the
-            # image crosses the plane (_combos).
+            # image crosses the plane; with edge_paths, near or past an end of the edge,
+            # where that line meets the plane off its faces across an edge that bounds
+            # one of them (_combos).
             at_edge = points[rows, j + 1]
             normal = model.plane_normal[plane]
             height = np.einsum("ij,ij->i", normal, at_edge) - model.plane_offset[plane]
@@ -2302,11 +2316,18 @@ class EdgeDiffraction:
             share = np.where(across, height / np.where(across, height - beyond, 1.0), 0.0)
             crossing = at_edge + share[:, None] * (images[:, 0] - at_edge)
             recheck = hit & (np.abs(height) <= offset)
-            far = np.flatnonzero(hit & across & ~recheck & (ahead == 0.0))
+            far = hit & across & ~recheck
+            past = far & (ahead != 0.0) & self.edge_paths
+            far = np.flatnonzero(far & ((ahead == 0.0) | self.edge_paths))
             if len(far):
                 recheck[far[~_over(model, face[far, 0], crossing[far])]] = True
             for i in np.flatnonzero(recheck):
                 hit[i] = _face_at(model, int(plane[i]), crossing[i], tolerance) >= 0
+            left = np.flatnonzero(past & ~hit)
+            if len(left):
+                hit[left] = ~_leaves_across(
+                    model, self.edges, plane[left], met[left, 0], crossing[left], tolerance
+                )
             ok[rows] = hit
             where[rows[:, None], leg, order[rows]] = met
             faces[rows[:, None], leg, order[rows]] = face
@@ -5399,6 +5420,39 @@ def _reflect_all(model: TraceModel, start, images, planes, end, beside=None):
     _, blocked = _first_solid(model, point[rows], direction, length * (1.0 - 1e-9), left[rows])
     hit[rows] = blocked < 0
     return hit, points, faces
+
+
+def _leaves_across(model: TraceModel, edges: Edges, plane, inside, outside, tolerance):
+    """Whether the way in ``plane`` (n,) from each point of ``inside`` (n, 3) to the one
+    of ``outside`` (n, 3) crosses one of ``edges`` that bounds a face of that plane: the
+    edge lies in the plane within ``tolerance``, and one of its two faces lies in a plane
+    parallel to it (n,). Where the faces of the plane end at a corner of the room, in
+    the faces of another plane, no edge bounds them."""
+    out = np.zeros(len(plane), dtype=bool)
+    start, end = edges.start, edges.end
+    for one in np.unique(plane):
+        normal, level = model.plane_normal[one], model.plane_offset[one]
+        lying = np.abs(np.einsum("ij,j->i", start, normal) - level) <= tolerance
+        lying &= np.abs(np.einsum("ij,j->i", end, normal) - level) <= tolerance
+        facing = np.abs(np.einsum("eij,j->ei", model.plane_normal[edges.plane], normal))
+        near = np.flatnonzero(lying & np.any(facing >= 1.0 - _LEVEL, axis=1))
+        if not len(near):
+            continue
+        rows = np.flatnonzero(plane == one)
+        a, b = inside[rows][:, None], outside[rows][:, None]  # (r, 1, 3)
+        c, d = start[near][None], end[near][None]  # (1, k, 3)
+        # In the plane: how far each edge's ends lie to one side of each way's line,
+        # and each way's ends to one side of each edge's line.
+        way = np.cross(normal, b - a)
+        way /= np.maximum(np.linalg.norm(way, axis=2), 1e-300)[..., None]
+        line = np.cross(normal, d - c)
+        line /= np.maximum(np.linalg.norm(line, axis=2), 1e-300)[..., None]
+        to_c, to_d = np.sum((c - a) * way, axis=2), np.sum((d - a) * way, axis=2)
+        to_a, to_b = np.sum((a - c) * line, axis=2), np.sum((b - c) * line, axis=2)
+        meets = (np.minimum(to_c, to_d) <= tolerance) & (np.maximum(to_c, to_d) >= -tolerance)
+        meets &= (np.minimum(to_a, to_b) <= tolerance) & (np.maximum(to_a, to_b) >= -tolerance)
+        out[rows] = meets.any(axis=1)
+    return out
 
 
 def _mirrored(model: TraceModel, points, planes, back: bool = False) -> np.ndarray:

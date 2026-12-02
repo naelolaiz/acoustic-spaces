@@ -17,17 +17,19 @@ modules, the waves of the paths over edges count where their paths without the e
 are ones the early stage would follow (by its orders, outdoors with the ground's
 bounces free, and in wind as in still air), on both sides of their boundaries, the
 level past the end of a screen in a row steps little, a way over edges in a row with a
-reflection between them is one as the others, and a path over an edge past an end it
-stands on is one wave with the path over the edge off that plane after it. With it the
-fade gives the paths over edges the edge diffraction leaves to it as paths of their own:
-in the w scene each path is there once and is BTM's, whichever module evaluates it, and
-the level steps little where a leg meets the screen's top, and where a path off a wall
-and over a top that crosses the wall's end leaves the wall there; the paths over two
-edges by a wall in line count alike in both modules; and the fade nets nothing with the
-edge diffraction's paths. A path over edges has the same waves and spectrum whichever
-module evaluates it, however many paths are taken with it, and the fade's paths over two
-edges are the same whether the paths over one edge reflect on one side of their edge or
-on both."""
+reflection between them is one as the others, a path over an edge past an end it
+stands on is one wave with the path over the edge off that plane after it, and a path
+over an edge past its end is not there where its reflection next to the edge, seen from
+its point, leaves the face across an edge, but stays where the face ends at a room's
+corner. With it the fade gives the paths over edges the edge diffraction leaves to it as
+paths of their own: in the w scene each path is there once and is BTM's, whichever
+module evaluates it, and the level steps little where a leg meets the screen's top, and
+where a path off a wall and over a top that crosses the wall's end leaves the wall
+there; the paths over two edges by a wall in line count alike in both modules; and the
+fade nets nothing with the edge diffraction's paths. A path over edges has the same
+waves and spectrum whichever module evaluates it, however many paths are taken with it,
+and the fade's paths over two edges are the same whether the paths over one edge reflect
+on one side of their edge or on both."""
 
 from __future__ import annotations
 
@@ -3770,3 +3772,137 @@ def test_with_edge_paths_the_level_goes_on_past_the_foot_of_an_edge_in_the_energ
         levels.append(10 * np.log10(total_energy(early_paths(moved_room, "singer", moved.name))))
     change = np.diff(levels, axis=0)[:, 2:5]
     assert np.abs(change[1] - 0.5 * (change[0] + change[2])).max() < 0.004
+
+
+def test_with_edge_paths_a_reflection_past_an_edge_s_end_leaves_with_its_face_across_an_edge() -> (
+    None
+):
+    """The street example's car near x = -41.61 m, heard in the garden, with the switch on
+    (EarlyStage._edge_paths): paths over the barrier's top (edge 14) off the offices'
+    façade before it touch the top's line some 9 m past its end at x = 14 m. The rays
+    that test them start just inside that end, and from there the façade reflects them;
+    from the point on the line the reflection lies past the façade's end at x = -30 m,
+    across the edge there (edge 10), where the path over edges 10 and 14 takes it on. So
+    each such path is there exactly where its reflection seen from its point is on the
+    façade (EdgeDiffraction._combos, _chain_clear, _leaves_across): the path off the
+    façade alone from -41.6075 m on, the one off the ground and then the façade from
+    -41.6125 m on, and the level for cars 1 mm apart steps by less than 0.03 dB in every
+    band there. Judged from the rays' start alone those paths were there on both sides,
+    and the level stepped by 0.11 and 0.28 dB at 63 Hz."""
+    scene = _garden_scene("first_order")
+    room = Room.from_scene(scene)
+    levels, past = [], []
+    for x in (-41.613, -41.612, -41.608, -41.607):
+        car = scene.sources[0].model_copy(update={"position": (x, -2.0, 0.05)})
+        moved = Room.from_scene(scene.model_copy(update={"sources": [car]}), reuse=room)
+        moved.scene.simulation.early._edge_paths = True
+        paths = early_paths(moved)
+        levels.append(10.0 * np.log10(total_energy(paths)))
+        # Over the top's line more than 4 m past its end, off the façade (y = -6) just
+        # before it, not over the façade's end (x = -30).
+        over = []
+        for i in np.flatnonzero(paths.diffracted):
+            points = np.asarray(paths.points[i])
+            on_top = np.flatnonzero(np.isclose(points[:, 1], 6.0) & np.isclose(points[:, 2], 3.0))
+            if len(on_top) and points[on_top[0], 0] < 10.0:
+                before = points[on_top[0] - 1]
+                if np.isclose(before[1], -6.0) and before[0] > -29.0:
+                    over.append(int(paths.order[i]))
+        past.append(sorted(over))
+    assert past == [[], [2], [2], [1, 2]]
+    assert np.abs(levels[1] - levels[0]).max() < 0.03
+    assert np.abs(levels[3] - levels[2]).max() < 0.03
+
+
+def _doorway_room(folder: Path, x: float) -> Room:
+    """A 10 x 8 x 3 m room with a doorway from x = 4 to 6 m in its wall y = 0, as high as
+    the room (an opening); the floor and the ceiling in three pieces that meet the
+    doorway's sides (test_transmission's doorway). The source at (3, 3, 1.5) and the
+    listener at (``x``, 2, 1.5); paths up to the third order, first_order, with the
+    switch on (EarlyStage._edge_paths)."""
+    xs, width, height = [0.0, 4.0, 6.0, 10.0], 8.0, 3.0
+    groups: dict[str, list] = {"walls": [], "door": [], "floor": [], "ceiling": []}
+    for x0, x1, name in zip(xs[:-1], xs[1:], ("walls", "door", "walls"), strict=True):
+        groups[name].append(((x0, 0, 0), (x1, 0, 0), (x1, 0, height), (x0, 0, height)))
+        groups["floor"].append(((x0, 0, 0), (x0, width, 0), (x1, width, 0), (x1, 0, 0)))
+        groups["ceiling"].append(
+            ((x0, 0, height), (x1, 0, height), (x1, width, height), (x0, width, height))
+        )
+    groups["walls"] += [
+        ((0, width, 0), (0, width, height), (10, width, height), (10, width, 0)),
+        ((0, 0, 0), (0, 0, height), (0, width, height), (0, width, 0)),
+        ((10, 0, 0), (10, width, 0), (10, width, height), (10, 0, height)),
+    ]
+    lines, faces = [], []
+    for name, quads in groups.items():
+        faces.append(f"g {name}")
+        for quad in quads:
+            base = len(lines)
+            lines += [f"v {a} {b} {c}" for a, b, c in quad]
+            faces.append("f " + " ".join(str(base + i + 1) for i in range(4)))
+    obj = folder / "doorway.obj"
+    obj.write_text("\n".join(lines + faces) + "\n")
+    hard = {"absorption": [0.05] * 8, "scattering": 0.05}
+    scene = Scene.model_validate(
+        {
+            "geometry": {"file": str(obj)},
+            "materials": {"hard": hard, "open": {"transmission": 1}},
+            "assignments": {"walls": "hard", "floor": "hard", "ceiling": "hard", "door": "open"},
+            "sources": [{"name": "s", "position": [3.0, 3.0, 1.5]}],
+            "listeners": [{"name": "l", "position": [x, 2.0, 1.5]}],
+            "simulation": {"seed": 3, "early": {"max_order": 3, "diffraction": "first_order"}},
+        }
+    )
+    room = Room.from_scene(scene)
+    room.scene.simulation.early._edge_paths = True
+    return room
+
+
+def test_with_edge_paths_a_reflection_past_an_edge_s_end_stays_where_its_face_ends_at_a_corner(
+    tmp_path: Path,
+) -> None:
+    """In the doorway room, for the listener at x = 8.001 m, paths over the threshold and
+    the lintel (along x at y = 0) touch their lines 0.65 m past the doorway's side at
+    x = 6 m, and reflect off the ceiling or the floor next to the line and then off the
+    end wall x = 10 m. Seen from the point on the line, the reflection off the ceiling
+    (the floor) lies past the room's corner with the end wall, where no edge bounds the
+    ceiling and no path over edges takes it on: with the switch on
+    (EarlyStage._edge_paths) the ray from just inside the line's end decides, as without
+    it, and those paths stay (_leaves_across). Judged from the point they went, and the
+    level for listeners 2 mm apart where the reflection off the wall crosses the
+    doorway's side (test_transmission's
+    test_no_step_where_a_reflection_crosses_a_doorway_s_side) stepped by 0.13 dB at
+    63 Hz; it steps by less than 0.1 dB in every band."""
+    from acoustic_spaces.engine.diffraction import _leaves_across
+
+    levels = []
+    for x in (7.999, 8.001):
+        room = _doorway_room(tmp_path, x)
+        paths = early_paths(room)
+        levels.append(10.0 * np.log10(total_energy(paths)))
+    assert np.abs(levels[1] - levels[0]).max() < 0.1
+    past = []
+    for i in np.flatnonzero(paths.diffracted):
+        points = np.asarray(paths.points[i])
+        if np.isclose(points[1, 1], 0.0) and 6.0 < points[1, 0] < 7.0 and len(points) == 5:
+            past.append(np.round(points[1:4], 1).tolist())
+    assert sorted(past) == [
+        [[6.6, 0.0, 0.0], [10.0, 1.3, 3.0], [10.0, 1.3, 3.0]],
+        [[6.6, 0.0, 3.0], [10.0, 1.3, 0.0], [10.0, 1.3, 0.0]],
+    ]
+    # The ceiling ends at the corner with the end wall, the wall y = 0 at the doorway's
+    # side, an edge.
+    model = TraceModel.from_room(room)
+    edges = find_edges(model)
+    normal, offset = model.plane_normal, model.plane_offset
+    ceiling = np.flatnonzero((normal[:, 2] < -0.999) & np.isclose(-offset, 3.0))[0]
+    wall = np.flatnonzero((np.abs(normal[:, 1]) > 0.999) & np.isclose(offset, 0.0))[0]
+    leaves = _leaves_across(
+        model,
+        edges,
+        np.array([ceiling, wall]),
+        np.array([[9.99, 1.33, 3.0], [7.0, 0.0, 1.5]]),
+        np.array([[10.3, 1.4, 3.0], [5.0, 0.0, 1.5]]),
+        1e-9 * 10.0,
+    )
+    assert leaves.tolist() == [False, True]
