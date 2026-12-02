@@ -993,7 +993,7 @@ def _trace_part(
 
     t = time.perf_counter()
     say(f"{label}: early reflections at {len(grid)} points")
-    candidates = _candidates(
+    search = (
         model,
         position,
         sim.early.method,
@@ -1003,6 +1003,7 @@ def _trace_part(
         edges,
         sim.early.diffraction,
     )
+    candidates = _candidates(*search)
     # Maps do not run the wave solver, so the lowest bands add in pressure up to
     # coherent_max_band_hz whatever simulation.wave says. Indoors a line's or a
     # surface's points add in energy; outdoors each point's own paths add in pressure,
@@ -1018,18 +1019,7 @@ def _trace_part(
         coherent,
         both_sides=sim.early.diffraction_reflections == "both_sides",
         threads=threads,
-        candidates=_edge_candidates(
-            candidates,
-            sim.early._edge_paths,
-            model,
-            position,
-            sim.early.method,
-            sim.early.max_order,
-            sim.early.rays,
-            threads,
-            edges,
-            sim.early.diffraction,
-        ),
+        candidates=_edge_candidates(candidates, sim.early._edge_paths, search),
         max_order=sim.early.max_order,
         edge_paths=sim.early._edge_paths,
     )

@@ -1388,7 +1388,9 @@ class EdgeDiffraction:
     first-order reflections, before or after the edge) or ``"second_order"`` (also the
     direct sound over two edges in turn); with ``both_sides`` the paths over one edge
     may also reflect both before and after it (the four paths over a barrier on the
-    ground). ``air`` is the energy
+    ground), and with ``edge_paths`` they always may (the edge fade's model has them
+    either way, and a path's value does not depend on which module evaluates it).
+    ``air`` is the energy
     attenuation per metre per band; ``directivity`` and ``orientation`` are the source's,
     as for :func:`~acoustic_spaces.engine.early.find_paths`. In the lowest ``coherent``
     bands the terms of every wave add coherently, the faces of the edges and the planes
@@ -1440,11 +1442,11 @@ class EdgeDiffraction:
         self.mode = mode
         self.coherent = int(coherent)
         self.reflections = mode != "direct"
-        self.both_sides = bool(both_sides) and self.reflections
+        self.edge_paths = bool(edge_paths)
+        self.both_sides = (bool(both_sides) or self.edge_paths) and self.reflections
         self.two_edges = mode == "second_order"
         self.threads = int(threads)
         self.top = None if top is None else int(top)
-        self.edge_paths = bool(edge_paths)
         #: With edge_paths, how the reflections off each plane count towards top
         #: (:func:`~acoustic_spaces.engine.model.plane_kinds`; None indoors).
         self.kinds = plane_kinds(model) if self.edge_paths else None
@@ -1468,10 +1470,8 @@ class EdgeDiffraction:
         #: "double" (over two) where it has some, each as :meth:`_chain_record` gives
         #: them, with ``path``, the row of each among the paths returned (-1 where it is
         #: not); "tried", the paths over one edge it tried, there or not, and what
-        #: became of each (its own enumeration, :meth:`_combos`); with edge_paths
-        #: without both_sides, "other_kinds", those it would try with both_sides
-        #: (reflecting before the edge and after it), whose ways the edge fade takes
-        #: too (EdgeFade._on_tried_ways); None where the model has no edges.
+        #: became of each (its own enumeration, :meth:`_combos`); None where the model
+        #: has no edges.
         self.chains: dict | None = None
         self.size = float(np.ptp(model.room.mesh.vertices, axis=0).max()) or 1.0
         self.offset = ray_offset(self.size)
@@ -1955,9 +1955,7 @@ class EdgeDiffraction:
         edge_paths also ``key``, the key of each
         (:func:`~acoustic_spaces.engine.edge_paths.chain_keys`), none for one that
         reflects off the plane of a face of its edge next to it (the column of the path
-        without that plane). With edge_paths and reflections but without both_sides,
-        those that would reflect before the edge and after it, which it does not try, go
-        there as "other_kinds": ``edge`` and ``planes``, as "tried" has them."""
+        without that plane)."""
         edges = self.edges
         edge, side, t_s, rho_s, phi_s = self._source_side
         tolerance = _TOLERANCE * self.size
@@ -1997,15 +1995,13 @@ class EdgeDiffraction:
                 r2[ok],
             )
         ]
-        other = None  # the paths over one edge of kind 3 without both_sides
         if len(planes):
             images = self.model.mirror(np.broadcast_to(listener, (len(planes), 3)), planes)
             # Images of the listener for the source itself (kind 2) and, with both_sides,
             # for the source's images too (kind 3, a reflection on each side): those that
             # a path from the edge can reflect towards and that may touch the edge in time.
-            # With edge_paths kind 3 without both_sides too, for the record only.
             groups = [(2, np.flatnonzero(self.source_planes[side] < 0))]
-            if self.both_sides or self.edge_paths:
+            if self.both_sides:
                 groups.append((3, np.flatnonzero(self.source_planes[side] >= 0)))
             at = np.concatenate([g[1] for g in groups])
             found, cols = self._reaching(
@@ -2044,9 +2040,6 @@ class EdgeDiffraction:
                 else:
                     src = self.source_points[side[rows]]
                     before, after = self.source_planes[side[rows]], plane[sel]
-                if image_kind == 3 and not self.both_sides:
-                    other = (pe[sel], before, after)
-                    continue
                 parts.append(
                     (
                         pe[sel],
@@ -2077,9 +2070,6 @@ class EdgeDiffraction:
                 key["ok"] &= np.all(key["face_plane"] < 0, axis=1)
                 record["key"] = key
             chains["tried"] = record
-            if other is not None:
-                sides = np.stack([other[1], other[2]], axis=1)[:, :, None]
-                chains["other_kinds"] = {"edge": other[0], "planes": sides}
         if len(edge) == 0:
             return None
         # A path that touches the line of its edge within the tolerance of an end
@@ -3623,8 +3613,9 @@ class EdgeDiffraction:
             start2 = _mirrored(model, start2, between, back=True)
             d21 = _turned(model, d2, between, back=True)
             far = _mirrored(model, listener_side, between, back=True)
+        lengths = edges.length[e1], edges.length[e2]
         t_line1, t_line2, ok = _shortest(
-            edges.start[e1], d1, start2, d21, source_side, far, tolerance=tolerance
+            edges.start[e1], d1, start2, d21, source_side, far, tolerance=tolerance, lengths=lengths
         )
         if self.edge_paths:
             # Newton's method can stop where the two lines meet, short of the shortest
@@ -3639,6 +3630,7 @@ class EdgeDiffraction:
                         for value in (edges.start[e1], d1, start2, d21, source_side, far)
                     ),
                     tolerance=tolerance,
+                    lengths=tuple(length[again] for length in lengths),
                 )
                 rows = again[found]
                 t_line1[rows], t_line2[rows], ok[rows] = t_a[found], t_b[found], True
@@ -4602,7 +4594,9 @@ def _phase_curvature(n, phi, phi_source, kl, reflection, angle) -> np.ndarray:
     return np.nan_to_num(bend, nan=0.0, posinf=0.0, neginf=0.0)
 
 
-def _shortest(a, d1, b, d2, source, listener, iterations: int = 50, tolerance: float = 0.0):
+def _shortest(
+    a, d1, b, d2, source, listener, iterations: int = 50, tolerance: float = 0.0, lengths=None
+):
     """Where along the lines a + t1 d1 and b + t2 d2 the shortest path from ``source``
     over the first line and the second to ``listener`` touches them, and whether that
     was found: the length is convex in (t1, t2), and Newton's method with a step halved
@@ -4613,10 +4607,14 @@ def _shortest(a, d1, b, d2, source, listener, iterations: int = 50, tolerance: f
     last being the one before which every row's slopes were below 1e-12. A step that
     makes the path longer is halved until it does not, at most 30 times; the halvings
     are tried all at once. A row that a step leaves where it was, bit for bit, takes no
-    more steps (each would leave it there). The rows whose shortest path runs through the
-    point where the lines meet (:func:`_at_meeting`, within ``tolerance``) are not solved
-    for: they keep their starting points and are not found, and while there are any,
-    every step is taken (their slopes would never fall below 1e-12)."""
+    more steps (each would leave it there). The rows whose shortest path runs through, or
+    within ``tolerance`` of, the point where the lines meet, such that the caller turns
+    it down found or not (:func:`_at_meeting`; ``lengths``, the lines' ends, as there),
+    are not solved for: they keep their starting points and are not found, and while
+    there are any, every step is taken, as when they are solved for: their slopes do not
+    fall below 1e-12 there (at a kink they cannot; with a leg between the lines no
+    longer than ``tolerance``, its rounding keeps them above, unless the lines' points
+    are within about 1e4 ``tolerance`` of the origin)."""
     shape = np.broadcast(a, d1, b, d2, source, listener).shape
     a, d1, b, d2, source, listener = (
         np.ascontiguousarray(np.broadcast_to(value, shape), dtype=float)
@@ -4635,7 +4633,7 @@ def _shortest(a, d1, b, d2, source, listener, iterations: int = 50, tolerance: f
     t1 = np.einsum("ij,ij->i", middle - a, d1)
     t2 = np.einsum("ij,ij->i", middle - b, d2)
     cross = np.einsum("ij,ij->i", d1, d2)
-    left_out = _at_meeting(a, d1, b, d2, source, listener, tolerance)
+    left_out = _at_meeting(a, d1, b, d2, source, listener, tolerance, lengths)
     slopes = np.full(len(t1), np.inf)
     halvings = np.ldexp(1.0, -np.arange(1, 30))
     moving = np.flatnonzero(~left_out)
@@ -4690,12 +4688,12 @@ def _shortest(a, d1, b, d2, source, listener, iterations: int = 50, tolerance: f
     return t1, t2, found
 
 
-def _at_meeting(a, d1, b, d2, source, listener, tolerance: float) -> np.ndarray:
+def _at_meeting(a, d1, b, d2, source, listener, tolerance: float, lengths=None) -> np.ndarray:
     """Whether the shortest path from ``source`` over the lines a + t1 d1 and b + t2 d2
-    (d1 and d2 of unit length) to ``listener`` runs through the point where they meet
-    (where they pass within ``tolerance`` of each other), with no length between them:
-    its length has a kink there, and Newton's method (:func:`_shortest`) does not find
-    it and never gets its slopes below 1e-12.
+    (d1 and d2 of unit length) to ``listener`` runs through, or within ``tolerance`` of,
+    the point where they meet, such that EdgeDiffraction._pair_geometry turns it down
+    whether it is found or not. ``lengths`` (two arrays, or None for lines without
+    ends) are where the lines end: at t = 0 and t = length.
 
     Where the lines meet, at X, a step dt1 along the first line and dt2 along the second
     changes the length by g1 dt1 + g2 dt2 + |dt2 d2 - dt1 d1|: the legs to ``source``
@@ -4703,17 +4701,34 @@ def _at_meeting(a, d1, b, d2, source, listener, tolerance: float) -> np.ndarray:
     g2 = -d2.(listener - X) / |listener - X|, and the leg between by the last. With
     c = alpha d1 + beta d2 such that c.d1 = g1 and c.d2 = -g2, the first two are
     c.(dt1 d1 - dt2 d2): where c is shorter than 1 every step makes the path longer, and
-    the length is least at X. It is taken to be where c is shorter than 1 by 1e-6 (for
-    the rounding of X) and g1 and g2 are not both below 1e-9: at X itself, with no leg
-    between, they are the slopes Newton's method takes, and it could stop there."""
+    the length is least at X. It has a kink there, which Newton's method
+    (:func:`_shortest`) does not find, and its slopes never get below 1e-12. Where the
+    lines pass a distance ``delta`` apart, the length is least where the leg between
+    them is delta / sqrt(1 - |c|^2) long (to first order in delta; the legs to
+    ``source`` and ``listener`` curving make it shorter), and it is found there. Where
+    that is no longer than ``tolerance`` the path is turned down: its leg between the
+    lines, and each line's distance from the other's point, are no longer than
+    ``tolerance``. Unless both its points are moved to an end of their line (within
+    ``tolerance`` of it, as _pair_geometry does): Newton's point on each line is within
+    ``tolerance`` / sin of X along it (sin of the angle between the lines), so an end
+    within ``tolerance`` (1 + 1 / sin) of X is one it may be moved to, and the path
+    between two such ends is turned down where they are within ``tolerance`` of each
+    other or one is within ``tolerance`` of the other's line.
+
+    A row is taken to be such where: the lines pass within ``tolerance``
+    sqrt(1 - |c|^2) of each other; c is shorter than 1 by 1e-6 (for the rounding of
+    X); g1 and g2 are not both below 1e-9 (at X itself, with no leg between, they are
+    the slopes Newton's method takes, and it could stop there); ``source`` and
+    ``listener`` are farther than ``tolerance`` from X; and the path between every two
+    ends that Newton's points may be moved to is turned down."""
     cross = np.einsum("ij,ij->i", d1, d2)
     apart = a - b
     along1, along2 = np.einsum("ij,ij->i", d1, apart), np.einsum("ij,ij->i", d2, apart)
     square = 1.0 - cross**2
     crossing = square > 1e-12
     square = np.where(crossing, square, 1.0)
-    p1 = a + ((cross * along2 - along1) / square)[:, None] * d1
-    p2 = b + ((along2 - cross * along1) / square)[:, None] * d2
+    at1, at2 = (cross * along2 - along1) / square, (along2 - cross * along1) / square
+    p1, p2 = a + at1[:, None] * d1, b + at2[:, None] * d2
     meet = 0.5 * (p1 + p2)
     out, back = meet - source, listener - meet
     out_length, back_length = np.linalg.norm(out, axis=1), np.linalg.norm(back, axis=1)
@@ -4721,18 +4736,38 @@ def _at_meeting(a, d1, b, d2, source, listener, tolerance: float) -> np.ndarray:
     g2 = -np.einsum("ij,ij->i", d2, back) / np.maximum(back_length, 1e-300)
     alpha = (g1 + cross * g2) / square
     beta = -(g2 + cross * g1) / square
-    c = alpha[:, None] * d1 + beta[:, None] * d2
-    return (
+    c = np.linalg.norm(alpha[:, None] * d1 + beta[:, None] * d2, axis=1)
+    left_out = (
         crossing
-        & (np.linalg.norm(p1 - p2, axis=1) <= tolerance)
+        & (np.linalg.norm(p1 - p2, axis=1) <= tolerance * np.sqrt(np.maximum(1.0 - c**2, 0.0)))
         & (out_length > tolerance)
         & (back_length > tolerance)
-        & (np.linalg.norm(c, axis=1) < 1.0 - 1e-6)
+        & (c < 1.0 - 1e-6)
         & (np.maximum(np.abs(g1), np.abs(g2)) >= 1e-9)
     )
+    if lengths is None:
+        return left_out
+    reach = tolerance * (1.0 + 1.0 / np.sqrt(square))
+
+    def distance(points, start, direction):
+        v = points - start
+        return np.linalg.norm(v - np.einsum("ij,ij->i", v, direction)[:, None] * direction, axis=1)
+
+    length1, length2 = (np.broadcast_to(length, at1.shape) for length in lengths)
+    for end1 in (np.zeros_like(at1), length1):
+        for end2 in (np.zeros_like(at2), length2):
+            moved = (np.abs(at1 - end1) <= reach) & (np.abs(at2 - end2) <= reach)
+            q1, q2 = a + end1[:, None] * d1, b + end2[:, None] * d2
+            turned_down = (
+                (np.linalg.norm(q2 - q1, axis=1) <= tolerance)
+                | (distance(q2, a, d1) <= tolerance)
+                | (distance(q1, b, d2) <= tolerance)
+            )
+            left_out &= ~moved | turned_down
+    return left_out
 
 
-def _shortest_by_bisection(a, d1, b, d2, source, listener, tolerance: float = 0.0):
+def _shortest_by_bisection(a, d1, b, d2, source, listener, tolerance: float = 0.0, lengths=None):
     """:func:`_shortest` by bisection, for where Newton's method stops at the point
     where the lines meet (the length has a kink there): from each point of the first
     line the shortest path over the second line to ``listener`` is straight once
@@ -4740,15 +4775,15 @@ def _shortest_by_bisection(a, d1, b, d2, source, listener, tolerance: float = 0.
     the point where its slope there changes sign is bisected for (from an interval
     round the point nearest the middle of ``source`` and ``listener``, widened until
     the slope changes sign in it), and the second line is touched where the unfolded
-    path crosses it. Whether each was found is judged as there. The rows whose shortest
-    path runs through the point where the lines meet (:func:`_at_meeting`, within
-    ``tolerance``) are not sought: t1 and t2 are 0 there, and they are not found."""
+    path crosses it. Whether each was found is judged as there. The rows that
+    :func:`_shortest` leaves out (:func:`_at_meeting`, with ``tolerance`` and
+    ``lengths``) are not sought: t1 and t2 are 0 there, and they are not found."""
     shape = np.broadcast(a, d1, b, d2, source, listener).shape
     lines = [
         np.ascontiguousarray(np.broadcast_to(value, shape), dtype=float)
         for value in (a, d1, b, d2, source, listener)
     ]
-    rows = np.flatnonzero(~_at_meeting(*lines, tolerance))
+    rows = np.flatnonzero(~_at_meeting(*lines, tolerance, lengths))
     a, d1, b, d2, source, listener = (value[rows] for value in lines)
 
     def over_second(t1):

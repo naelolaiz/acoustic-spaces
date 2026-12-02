@@ -1501,7 +1501,7 @@ def test_the_fade_s_pieces_of_a_path_over_edges_are_the_edge_diffraction_s(
 # -- the switch (edge_paths): the paths over edges counting by their own boundaries ----
 
 
-def test_the_edge_paths_switch_and_the_highest_order_reach_both_modules(
+def test_the_edge_paths_switch_reaches_both_modules_and_max_order_the_edge_diffraction(
     tmp_path: Path, monkeypatch
 ) -> None:
     """The switch for the paths over edges that count by their own boundaries
@@ -2600,9 +2600,10 @@ def test_with_edge_paths_a_path_over_one_edge_of_the_fade_carries_the_terms_that
 ) -> None:
     """The w scene with the wall behind the source (first_order, the screen's top at
     0.63 m, pressure up to 500 Hz), with the switch on (EarlyStage._edge_paths): the fade
-    gives the paths over one edge with two reflections or more (EdgeFade._single_rows;
-    the edge diffraction evaluates those with fewer), some of them with terms that do
-    not count. Each carries the sum of its terms that count: its energy in the bands
+    gives the paths over one edge the edge diffraction does not evaluate, each with two
+    reflections or more (EdgeFade._single_rows; the edge diffraction evaluates those
+    with at most one on each side of the edge that it tries), some of them with terms
+    that do not count. Each carries the sum of its terms that count: its energy in the bands
     that add in pressure is that sum's, and its length is its own."""
     got = []
     rows_of = EdgeFade._single_rows
@@ -2628,7 +2629,7 @@ def test_with_edge_paths_a_path_over_one_edge_of_the_fade_carries_the_terms_that
         energy = np.mean(np.abs(pressure) ** 2, axis=2)
         assert np.isclose(energy, out["energy"][r, :coherent], rtol=1e-12, atol=0.0).all(1).any()
         dropped += bool(np.any(~counted & (np.abs(waves).max(axis=(2, 3)) > 0)))
-    assert len(out["edge"]) >= 30 and dropped >= 5
+    assert len(out["edge"]) >= 20 and dropped >= 5
 
 
 @pytest.mark.parametrize("mode", ["first_order", "second_order"])
@@ -2875,7 +2876,7 @@ def _row_level(folder: Path) -> Room:
 @pytest.mark.parametrize(
     ("scene", "on", "left_out", "in_line"),
     [
-        ("wall 0", True, 5, 0),
+        ("wall 0", True, 6, 0),
         ("wall 1 mm", True, 0, 0),
         ("wall 0", False, 5, 0),
         ("row", True, 0, 2),
@@ -2887,7 +2888,8 @@ def test_the_edge_diffraction_records_what_became_of_each_path_over_one_edge_it_
     """Each path over one edge the edge diffraction tries (EdgeDiffraction._combos, its
     chains' "tried") has what became of it: not there where _combos does not keep it,
     left out where _in_front leaves it out (five with the source and the listener in a
-    wall's plane, none a millimetre off it), on a way with edges in a row where _in_line
+    wall's plane, six with the switch on, which tries those that reflect before the edge
+    and after it too; none a millimetre off it), on a way with edges in a row where _in_line
     puts it (two screens, the source and the listener level with their tops), and
     evaluated otherwise. The evaluated ones and those in a row are the edge diffraction's
     record (its chains' "single") in turn. With the switch on (EarlyStage._edge_paths)
@@ -3237,19 +3239,17 @@ def _sides_room(folder: Path, where: str, sides: str) -> Room:
 
 
 @pytest.mark.parametrize("where", ["G", "wall", "archway"])
-def test_with_edge_paths_the_paths_over_two_edges_are_the_same_on_one_side_or_both(
+def test_with_edge_paths_the_paths_are_the_same_on_one_side_or_both(
     tmp_path: Path, where: str
 ) -> None:
-    """With the switch on (EarlyStage._edge_paths) the fade's paths over two edges
-    (EdgeFade._doubles) are the same whether the edge diffraction's paths over one edge
-    reflect on one side of the edge or on both (diffraction_reflections): their keys,
-    those there and those with terms, in the w scene with a low screen between the
-    source and the roof (G, the screen's top at 0.6 m), with the wall behind the source
-    (the top at 0.63 m) and in the archway example, first_order. On one side the edge
-    diffraction does not try the paths over one edge that reflect before the edge and
-    after it; it records them (its chains' "other_kinds"), and the pairs on their ways
-    are the fade's too (EdgeFade._on_tried_ways): some paths over two edges are there on
-    those ways alone."""
+    """With the switch on (EarlyStage._edge_paths) the edge diffraction tries the paths
+    over one edge that reflect before the edge and after it whether its paths over one
+    edge reflect on one side of the edge or on both (diffraction_reflections;
+    EdgeDiffraction.both_sides), as the fade's model has them either way: the paths are
+    the same bit for bit, and so are the fade's paths over two edges (EdgeFade._doubles:
+    their keys, those there and those with terms), in the w scene with a low screen
+    between the source and the roof (G, the screen's top at 0.6 m), with the wall behind
+    the source (the top at 0.63 m) and in the archway example, first_order."""
     doubles_of, got = EdgeFade._doubles, []
 
     def keep(self, *args, **kwargs):
@@ -3257,31 +3257,27 @@ def test_with_edge_paths_the_paths_over_two_edges_are_the_same_on_one_side_or_bo
         got.append((self, out))
         return out
 
-    found, on_their_ways = {}, 0
+    found, paths = {}, {}
     for sides in ("one_side", "both_sides"):
         got.clear()
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(EdgeFade, "_doubles", keep)
-            early_paths(_sides_room(tmp_path, where, sides), threads=1)
+            paths[sides] = early_paths(_sides_room(tmp_path, where, sides), threads=1)
         ((fade, out),) = got
         chains = out["chains"]
         keys = _keys_of(chains)
         there = {key for key, ok in zip(keys, chains["exists"], strict=True) if ok}
         evaluated = {keys[chain] for chain in np.unique(chains["terms"]["chain"])}
         found[sides] = (set(keys), there, evaluated)
-        record = fade.d.chains
-        # Reflecting before the edge and after it.
-        tried = record["tried"]["planes"]
-        both = np.all(tried[:, :, 0] >= 0, axis=1)
-        if sides == "one_side":
-            assert not both.any()
-            other = record["other_kinds"]["planes"]
-            assert len(other) and np.all(other[:, :, 0] >= 0)
-            on_their_ways = np.sum(chains["exists"] & (chains["tried"] >= len(tried)))
-        else:
-            assert both.any() and "other_kinds" not in record
+        # Reflecting before the edge and after it, on one side too.
+        tried = fade.d.chains["tried"]["planes"]
+        assert fade.d.both_sides and np.all(tried[:, :, 0] >= 0, axis=1).any()
     assert found["one_side"] == found["both_sides"]
-    assert on_their_ways > 0
+    one, both = paths["one_side"], paths["both_sides"]
+    for name in ("delay_s", "energy", "spectrum", "order", "edge", "distance_m"):
+        _same(getattr(one, name), getattr(both, name), name)
+    _same(list(one.points), list(both.points), "points")
+    _same(list(one.faces), list(both.faces), "faces")
 
 
 def test_with_edge_paths_a_path_over_one_edge_has_the_same_waves_in_both_modules() -> None:

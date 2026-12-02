@@ -203,26 +203,17 @@ def _candidates(
     return found
 
 
-def _edge_candidates(
-    candidates: list[np.ndarray],
-    edge_paths: bool,
-    model: TraceModel,
-    source: np.ndarray,
-    method: str,
-    order: int,
-    rays: int,
-    threads: int,
-    edges: _Edges,
-    diffraction: str,
-) -> list[np.ndarray]:
+def _edge_candidates(candidates: list[np.ndarray], edge_paths: bool, search: tuple):
     """The plane sequences the edge diffraction and the edge fade take
     (:meth:`_Edges.diffraction`): ``candidates``, those the early stage tests
-    (:func:`_candidates` with the other arguments), but with ``edge_paths`` in air that
-    bends the sound those it tests in still air. The paths over edges and the specular
-    paths they count by are then those of still air, which the weather layer bends."""
+    (:func:`_candidates` with the arguments ``search``), but with ``edge_paths`` in air
+    that bends the sound those it tests in still air. The paths over edges and the
+    specular paths they count by are then those of still air, which the weather layer
+    bends."""
+    model, diffraction = search[0], search[7]
     if not edge_paths or diffraction == "none" or not _bends(model):
         return candidates
-    return _candidates(model, source, method, order, rays, threads, edges, diffraction, True)
+    return _candidates(*search, still=True)
 
 
 class _Edges:
@@ -441,7 +432,7 @@ def early_paths(
             float(np.linalg.norm(target - position)) / room.speed_of_sound() + transition,
             length,
         )
-        candidates = _candidates(
+        search = (
             model,
             position,
             method or cfg.method,
@@ -451,6 +442,7 @@ def early_paths(
             edges,
             diffraction or cfg.diffraction,
         )
+        candidates = _candidates(*search)
         paths = straight = early_stage.find_paths(
             model,
             position,
@@ -473,18 +465,7 @@ def early_paths(
             coherent,
             both_sides=cfg.diffraction_reflections == "both_sides",
             threads=threads,
-            candidates=_edge_candidates(
-                candidates,
-                cfg._edge_paths,
-                model,
-                position,
-                method or cfg.method,
-                order,
-                cfg.rays,
-                threads,
-                edges,
-                diffraction or cfg.diffraction,
-            ),
+            candidates=_edge_candidates(candidates, cfg._edge_paths, search),
             rows=cfg.rows,
             max_order=order,
             edge_paths=cfg._edge_paths,
@@ -791,7 +772,7 @@ def simulate(
         cutoff = np.minimum(direct + transition, length)
         started = time.perf_counter()
         say(f"{label}: early reflections ({early_cfg.method}, order {early_cfg.max_order})")
-        candidates = _candidates(
+        search = (
             model,
             position,
             early_cfg.method,
@@ -801,6 +782,7 @@ def simulate(
             edges,
             early_cfg.diffraction,
         )
+        candidates = _candidates(*search)
         paths = straight = [
             early_stage.find_paths(
                 model,
@@ -827,18 +809,7 @@ def simulate(
             coherent,
             both_sides=early_cfg.diffraction_reflections == "both_sides",
             threads=threads,
-            candidates=_edge_candidates(
-                candidates,
-                early_cfg._edge_paths,
-                model,
-                position,
-                early_cfg.method,
-                early_cfg.max_order,
-                early_cfg.rays,
-                threads,
-                edges,
-                early_cfg.diffraction,
-            ),
+            candidates=_edge_candidates(candidates, early_cfg._edge_paths, search),
             rows=early_cfg.rows,
             max_order=early_cfg.max_order,
             edge_paths=early_cfg._edge_paths,

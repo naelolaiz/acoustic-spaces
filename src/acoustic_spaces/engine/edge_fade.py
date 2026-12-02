@@ -1575,8 +1575,8 @@ class EdgeFade:
         or not, they go over its edge and over another on one of its own legs or at one
         of its own reflections (:meth:`_on_own_way`; on the way of each order of its
         reflections tried where it is not there); and so of each path over one edge in
-        the model class that the edge diffraction tries, or would try with both_sides,
-        and ``singles`` does not have (:meth:`_on_tried_ways`). Each one's key
+        the model class that the edge diffraction tries and ``singles`` does not have
+        (:meth:`_on_tried_ways`). Each one's key
         (:func:`~acoustic_spaces.engine.edge_paths.chain_keys`) names it once for all the
         pairs that give it, those of the candidate paths first; one with a plane of one
         of an edge's faces next to that edge is left out, as over one edge
@@ -1597,7 +1597,7 @@ class EdgeFade:
         edge), ``edges`` (N, 2), ``single`` (the path over one edge among ``singles``
         whose way it is on, -1 elsewhere), ``tried`` (the path over one edge of
         :meth:`_on_tried_ways` whose way it is on: a row of the edge diffraction's
-        "tried", or past those one of its "other_kinds"; -1 elsewhere) and ``number``
+        "tried"; -1 elsewhere) and ``number``
         (the key's);
         and ``chains``, the path over two edges of each key (that of the first pair with
         it, in their order): ``path``, ``at``, ``edges``, ``single``, ``tried``,
@@ -1748,23 +1748,19 @@ class EdgeFade:
     def _on_tried_ways(self, listener, singles: dict | None, max_delay_s) -> list[dict]:
         """The pairs on the ways of the paths over one edge the edge diffraction tries at
         ``listener`` (its own enumeration: EdgeDiffraction.chains' "tried" from its last
-        apply), and of those it would try with both_sides where it is without (its
-        "other_kinds": reflecting before the edge and after it), so the same whatever
-        both_sides is; there or not, those in the model class (their planes of an order
+        apply; with edge_paths also those reflecting before the edge and after it, whatever
+        both_sides is), there or not, those in the model class (their planes of an order
         the early stage follows, EdgeDiffraction._followed), each key once and none
         ``singles`` has (whose own ways :meth:`_doubles` takes): over its edge and another
         on one of its legs or at its reflection (:meth:`_on_own_way`), as :meth:`_doubles`
-        takes them, with ``tried`` (the path among those, the tried ones first),
-        ``path``, ``at`` and ``single`` -1."""
+        takes them, with ``tried`` (the row of the path among those), ``path``, ``at``
+        and ``single`` -1."""
         d = self.d
         chains = d.chains or {}
-        parts = [chains[name] for name in ("tried", "other_kinds") if name in chains]
-        if not parts:
+        tried = chains.get("tried")
+        if tried is None or not len(tried["edge"]):
             return []
-        edge = np.concatenate([part["edge"] for part in parts])[:, None]
-        planes = np.concatenate([part["planes"] for part in parts])
-        if not len(edge):
-            return []
+        edge, planes = tried["edge"][:, None], tried["planes"]
         keys = edge_paths.chain_keys(self.model, self.edges, edge, planes)
         keys["ok"] &= np.all(keys["face_plane"] < 0, axis=1)
         keys["ok"] &= d._followed(planes.reshape(len(planes), -1))
@@ -2350,7 +2346,7 @@ class EdgeFade:
         """(N,) whether the edge diffraction tried the path over one edge with each of
         ``keys`` (its edges, planes and tau) last, there or not: one of its own
         enumeration (EdgeDiffraction.chains' "tried", by their keys, which it gives with
-        edge_paths and which are made here without)."""
+        edge_paths)."""
         return self._tried_rows(keys) >= 0
 
     def _tried_rows(self, keys: dict, there: bool = False) -> np.ndarray:
@@ -2363,12 +2359,7 @@ class EdgeFade:
         record = None if chains is None else chains.get("tried")
         if record is None or not len(record["edge"]):
             return np.full(count, -1, dtype=np.int64)
-        known = record.get("key")
-        if known is None:
-            known = edge_paths.chain_keys(
-                self.model, self.edges, record["edge"][:, None], record["planes"]
-            )
-            known["ok"] &= np.all(known["face_plane"] < 0, axis=1)
+        known = record["key"]
         if there:
             known = dict(known, ok=known["ok"] & (record["fate"] != _NOT_THERE))
         asked = dict(keys, ok=np.ones(count, dtype=bool))
