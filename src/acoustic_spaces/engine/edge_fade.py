@@ -1398,10 +1398,11 @@ class EdgeFade:
         diffraction's paths over one edge do). With edge_paths the terms count by whether
         that path is one the early stage would follow by ``max_delay_s``
         (:meth:`EdgeDiffraction._classed`), but those at a corner, which count by the
-        side their paths were found on, as the edge diffraction's do. The ways with
-        edges in a row are not looked for here: a path on one gets none of the turns
-        :meth:`EdgeDiffraction._in_line` gives the edge diffraction's own paths over one
-        edge there.
+        side their paths were found on, and those whose paths cannot be, which count by
+        that side where their paths are in the class (:meth:`EdgeDiffraction._count`),
+        as the edge diffraction's do. The ways with edges in a row are not looked for here:
+        a path on one gets none of the turns :meth:`EdgeDiffraction._in_line` gives the edge
+        diffraction's own paths over one edge there.
 
         Returns ``distance``, ``angle``, ``lit``, ``kl``, ``near``, ``cannot``,
         ``cornered``, ``waves`` and ``leg_cosines`` as
@@ -1468,7 +1469,7 @@ class EdgeFade:
             (out["lit"],),
             (found,),
             near=out["near"],
-            cannot=out["cannot"],
+            cannot=(out["cannot"],),
             classed=classed,
             as_found=out["cornered"],
         )
@@ -2024,8 +2025,10 @@ class EdgeFade:
         edge_paths, for one of the edge diffraction's kinds, in the edge diffraction's
         record (:meth:`_continued_singles`); with edge_paths a term counts where those
         paths have their planes of an order the early stage follows
-        (:meth:`EdgeDiffraction._within_top`). None where no path is left at the ends of
-        the edges.
+        (:meth:`EdgeDiffraction._within_top`), but a wave whose path cannot be at an
+        edge only on the side of its boundary that path is found on there
+        (:meth:`EdgeDiffraction._count`). None where no path is left at the ends of the
+        edges.
 
         Returns per way (W) what _pair_waves gives (``rows``: the path of ``chains`` of
         each), with ``common`` taking the reflections' phases and ground factors, and the
@@ -2088,6 +2091,7 @@ class EdgeFade:
         out["counted"] = d._count(
             (pair["lit1"], pair["lit2"]),
             (pair["has1"], pair["has2"]),
+            cannot=(pair["cannot1"], pair["cannot2"]),
             exact=pair["exact"],
             classed=classed,
         )

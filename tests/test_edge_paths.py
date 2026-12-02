@@ -1546,7 +1546,8 @@ def _counted_alike(got: dict) -> set:
         lit, has = (out["lit1"], out["lit2"]), (out["has1"], out["has2"])
         none = np.full((len(out["e1"]), 0), -1, dtype=np.int64)
         classed = (d._within_top(out["e1"], none), d._within_top(out["e2"], none))
-        counted = d._count(lit, has, exact=out["exact"], classed=classed)
+        cannot = (out["cannot1"], out["cannot2"])
+        counted = d._count(lit, has, cannot=cannot, exact=out["exact"], classed=classed)
         for w in range(len(out["e1"])):
             pair = (int(out["e1"][w]), int(out["e2"][w]))
             _, ways = _fade_pair(got, (pair, ((), (), ())))
@@ -1581,6 +1582,41 @@ def test_with_edge_paths_the_paths_over_two_edges_count_alike_in_both_modules(
     for out in got["ed"]:
         to_end = (out["e1"] == e0) & np.isin(out["e2"], upright)
         assert (out["has1"][to_end, 0] >= 0).all()
+
+
+def test_with_edge_paths_a_path_over_two_edges_along_a_roof_counts_its_waves_off_it_by_side(
+    tmp_path: Path,
+) -> None:
+    """In the w scene with the screen's top at 0.63 m (second_order), the path over the
+    roof's far edge F and its edge at x = 0, E0, runs along the roof: at each edge the
+    other lies in the roof's plane and behind the plane of the edge's other face, so the
+    waves off both faces cannot be there (EdgeDiffraction._pair_waves' cannot1 and
+    cannot2). With the switch on (EarlyStage._edge_paths) those count by the side of
+    their boundaries their paths are found on, as with it off, where their paths are in
+    the model class (EdgeDiffraction._count): the wave off the roof at F, lit with no
+    path over E0 alone found for it, on neither side; and the fade counts the path's
+    terms alike (_counted_alike)."""
+    quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, 0.63)
+    room = _rigid_room(tmp_path, "w", quads, SOURCE, LISTENER)
+    room.scene.simulation.early._edge_paths = True
+    got = _pairs_captured(room)
+    d = got["fade"].d
+    e0, f = _edge(d.edges, 0.0, 0.0), _edge(d.edges, 9.0, 0.0)
+    assert (f, e0) in _counted_alike(got)
+    (out,) = [out for out in got["ed"] if ((out["e1"] == f) & (out["e2"] == e0)).any()]
+    (w,) = np.flatnonzero((out["e1"] == f) & (out["e2"] == e0))
+    assert out["cannot1"][w].tolist() == out["cannot2"][w].tolist() == [False, True, True]
+    assert out["lit1"][w].tolist() == [True, True, False] and out["has1"][w, 1] == -1
+    none = np.full((len(out["e1"]), 0), -1, dtype=np.int64)
+    classed = (d._within_top(out["e1"], none), d._within_top(out["e2"], none))
+    assert classed[0][w].all() and classed[1][w].all()
+    lit, has = (out["lit1"], out["lit2"]), (out["has1"], out["has2"])
+    cannot = (out["cannot1"], out["cannot2"])
+    counted = d._count(lit, has, cannot=cannot, exact=out["exact"], classed=classed)[w]
+    assert out["lit2"][w].tolist() == [True, True, False] and (out["has2"][w] == -1).all()
+    sides = np.array([True, False, True])
+    np.testing.assert_array_equal(counted, sides[:, None] & sides[None, :])
+    assert not counted[1].any()
 
 
 def _screen_from(x: float, y: float) -> list:
@@ -1825,9 +1861,9 @@ def test_with_edge_paths_a_path_over_a_low_screen_off_the_floor_counts_by_its_ow
     assert _singles_count_alike(got) >= 2
 
 
-def _l_room(mode: str, on: bool) -> Room:
+def _l_room(mode: str, on: bool, max_order: int = 2) -> Room:
     """The L-shaped room of test_both_sides_in_a_room (a reflection off the floor or the
-    ceiling on either side of the room's inner corner), max_order 2, the paths over the
+    ceiling on either side of the room's inner corner), ``max_order``, the paths over the
     corner in ``mode`` with reflections on both sides, with the switch ``on``."""
     scene = {
         "geometry": {
@@ -1840,7 +1876,11 @@ def _l_room(mode: str, on: bool) -> Room:
         "listeners": [{"name": "l", "position": [2.0, 8.0, 1.5]}],
         "simulation": {
             "ir_length_s": 0.5,
-            "early": {"max_order": 2, "diffraction": mode, "diffraction_reflections": "both_sides"},
+            "early": {
+                "max_order": max_order,
+                "diffraction": mode,
+                "diffraction_reflections": "both_sides",
+            },
             "late": {"rays": 1000, "batches": 1},
             "seed": 1,
         },
@@ -1881,24 +1921,59 @@ def _single_captured(room: Room) -> dict:
     return got
 
 
-def test_with_edge_paths_the_waves_that_cannot_be_count_by_the_side_their_paths_are_on() -> None:
-    """In the L-shaped room (first_order, max_order 2), the paths over the inner corner
-    with a reflection off the floor or the ceiling on either side have their source side
-    or their listener side behind the plane of one of the corner's faces: their waves
-    off that face cannot be (EdgeDiffraction._term_core's cannot). With the switch on
+@pytest.mark.parametrize("max_order", [2, 3])
+def test_with_edge_paths_the_waves_that_cannot_be_count_by_their_side_and_order(
+    max_order: int,
+) -> None:
+    """In the L-shaped room (first_order), the paths over the inner corner with a
+    reflection off the floor or the ceiling on either side have their source side or
+    their listener side behind the plane of one of the corner's faces: their waves off
+    that face cannot be (EdgeDiffraction._term_core's cannot). With the switch on
     (EarlyStage._edge_paths) those count as with it off, by the side of their boundary
-    their paths are found on (EdgeDiffraction._count), though those paths, with three
-    reflections, are not ones the early stage would follow (max_order 2)."""
+    their paths are found on (EdgeDiffraction._count), where the early stage follows
+    paths with their reflections (``max_order``), and on neither side where it does not:
+    the paths with a reflection on either side and off the face, three, at max_order 2."""
     counted, cannot = {}, {}
     for on in (False, True):
-        got = _single_captured(_l_room("first_order", on))
+        got = _single_captured(_l_room("first_order", on, max_order))
         counted[on], cannot[on] = got["single"]["counted"], got["term"]["cannot"]
     np.testing.assert_array_equal(cannot[True], cannot[False])
     d, kind = got["d"], got["single"]["c"]["kind"]
-    assert d.top == 2
-    held = cannot[True] & counted[False] & (kind == 3)[:, None]
-    assert held.sum() >= 10
-    np.testing.assert_array_equal(counted[True][cannot[True]], counted[False][cannot[True]])
+    assert d.top == max_order
+    three = cannot[True] & (kind == 3)[:, None]
+    assert (three & counted[False]).sum() >= 10
+    fewer = cannot[True] & (kind < 3)[:, None]
+    assert (fewer & counted[False]).sum() >= 10
+    np.testing.assert_array_equal(counted[True][fewer], counted[False][fewer])
+    if max_order == 2:
+        assert not counted[True][three].any()
+    else:
+        np.testing.assert_array_equal(counted[True][three], counted[False][three])
+
+
+def test_with_edge_paths_a_wave_off_a_roof_its_source_lies_in_counts_by_its_side(
+    tmp_path: Path,
+) -> None:
+    """In the w scene with the source in the plane of the roof, 10 m before its edge at
+    x = 0 (E0; second_order), the waves off both of E0's faces cannot be on its paths
+    (EdgeDiffraction._term_core's cannot): in that plane the source is its own image in
+    the roof, and the wave off the roof runs along the incident wave's way. On the path
+    over E0 with a reflection before it, the wave off the roof is lit and its path is not
+    found. With the switch on (EarlyStage._edge_paths) it counts by that side, as with
+    the switch off, on neither, though its path is in the model class
+    (EdgeDiffraction._count). The fade's paths over one edge count alike."""
+    quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, 0.63)
+    for on in (False, True):
+        room = _rigid_room(tmp_path, f"roof_{on}", quads, (-10.0, 0.0, 0.0), LISTENER)
+        room.scene.simulation.early._edge_paths = on
+        got = _single_captured(room)
+        c, term = got["single"]["c"], got["term"]
+        e0 = _edge(got["d"].edges, 0.0, 0.0)
+        assert term["cannot"][c["edge"] == e0][:, 1:].all()
+        (r,) = np.flatnonzero((c["edge"] == e0) & (c["kind"] == 1))
+        assert term["lit"][r].tolist() == [True, True, False]
+        assert not got["single"]["counted"][r, 1]
+    assert _singles_count_alike(_captured(room)) >= 3
 
 
 def test_with_edge_paths_a_wave_off_a_face_its_source_is_behind_counts_by_its_order(
@@ -2076,42 +2151,95 @@ def test_with_edge_paths_in_a_breath_of_wind_the_paths_over_edges_are_still_air_
 def test_with_edge_paths_a_wave_counts_by_its_path_s_class_or_by_its_side() -> None:
     """With edge_paths, EdgeDiffraction._count counts each wave of a path over one edge by
     whether its path is in the model class (``classed``), whether the wave is lit or its
-    path found, near an end that fades or not; but the reflections that cannot be
-    (``cannot``) and the rows ``as_found`` (on ways with edges in a row and at corners)
-    count by the side of their boundaries their paths are found on, as without it.
+    path found, near an end that fades or not; but the rows ``as_found`` (on ways with
+    edges in a row and at corners) count by the side of their boundaries their paths are
+    found on, as without it, and the reflections that cannot be (``cannot``) count by
+    that side where their paths are in the class and on neither side where they are not.
     Without ``classed`` it raises ValueError."""
     lit = np.array(
-        [[True, True, False], [True, False, False], [True, True, False], [False, True, False]]
+        [
+            [True, True, False],
+            [True, False, False],
+            [True, True, False],
+            [False, True, False],
+            [True, False, False],
+            [True, False, False],
+        ]
     )
-    found = np.array([[0, -1, -1], [0, 1, -1], [0, -1, 2], [0, -1, -1]])
-    near = np.array([False, False, False, True])
-    cannot = np.zeros((4, 3), dtype=bool)
-    cannot[2, 2] = cannot[3, 1] = True
-    as_found = np.array([False, True, False, False])
+    found = np.array([[0, -1, -1], [0, 1, -1], [0, -1, 2], [0, -1, -1], [0, -1, -1], [0, -1, -1]])
+    near = np.array([False, False, False, True, False, False])
+    cannot = np.zeros((6, 3), dtype=bool)
+    cannot[2, 2] = cannot[3, 1] = cannot[4, 2] = cannot[5, 1] = True
+    as_found = np.array([False, True, False, False, False, False])
     classed = np.array(
-        [[False, True, False], [False, True, False], [False, True, True], [True, True, False]]
+        [
+            [False, True, False],
+            [False, True, False],
+            [False, True, True],
+            [True, True, False],
+            [True, False, False],
+            [True, True, False],
+        ]
     )
     main = EdgeDiffraction._count(
-        SimpleNamespace(edge_paths=False), (lit,), (found,), near=near, cannot=cannot
+        SimpleNamespace(edge_paths=False), (lit,), (found,), near=near, cannot=(cannot,)
     )
     assert main.tolist() == [
         [True, False, True],
         [True, False, True],
         [True, False, False],
         [True, False, True],
+        [True, True, True],
+        [True, True, True],
     ]
     d = SimpleNamespace(edge_paths=True)
     counted = EdgeDiffraction._count(
-        d, (lit,), (found,), near=near, cannot=cannot, classed=(classed,), as_found=as_found
+        d, (lit,), (found,), near=near, cannot=(cannot,), classed=(classed,), as_found=as_found
     )
     assert counted.tolist() == [
         [False, True, False],
         [True, False, True],
         [False, True, False],
         [True, False, False],
+        [True, False, False],
+        [True, True, False],
     ]
     with pytest.raises(ValueError, match="classed"):
-        EdgeDiffraction._count(d, (lit,), (found,), near=near, cannot=cannot)
+        EdgeDiffraction._count(d, (lit,), (found,), near=near, cannot=(cannot,))
+
+
+def test_with_edge_paths_a_wave_over_two_edges_that_cannot_be_counts_by_its_side_and_class() -> (
+    None
+):
+    """With edge_paths, EdgeDiffraction._count counts each wave of a path over two edges at
+    each edge by whether its path is in the model class there (``classed``), but the
+    reflections that cannot be at an edge (``cannot``) by the side of their boundary
+    their paths are found on there too where the class has them, as without edge_paths,
+    and on neither side where it does not; the waves over both edges count where they
+    count at each edge, but not where both are lit on the paths ``exact``."""
+    lit1 = np.array([[True, True, False], [True, False, True]])
+    has1 = np.array([[0, -1, -1], [0, -1, -1]])
+    lit2 = np.array([[True, False, False], [True, True, False]])
+    has2 = np.array([[0, -1, 2], [0, 1, -1]])
+    cannot1 = np.array([[False, False, True], [False, True, True]])
+    cannot2 = np.array([[False, True, True], [False, False, False]])
+    classed1 = np.array([[True, False, True], [True, True, False]])
+    classed2 = np.array([[True, False, True], [True, False, True]])
+    exact = np.array([False, True])
+    lit, has, cannot = (lit1, lit2), (has1, has2), (cannot1, cannot2)
+    both_lit = lit1[:, :, None] & lit2[:, None, :] & exact[:, None, None]
+    main = EdgeDiffraction._count(
+        SimpleNamespace(edge_paths=False), lit, has, cannot=cannot, exact=exact
+    )
+    sides = (lit1 == (has1 >= 0), lit2 == (has2 >= 0))
+    np.testing.assert_array_equal(main, sides[0][:, :, None] & sides[1][:, None, :] & ~both_lit)
+    d = SimpleNamespace(edge_paths=True)
+    counted = EdgeDiffraction._count(
+        d, lit, has, cannot=cannot, exact=exact, classed=(classed1, classed2)
+    )
+    at1 = np.array([[True, False, True], [True, True, False]])
+    at2 = np.array([[True, False, False], [True, False, True]])
+    np.testing.assert_array_equal(counted, at1[:, :, None] & at2[:, None, :] & ~both_lit)
 
 
 #: BTM's paths of the w scene (each edge over its own extent; its paths over one edge and

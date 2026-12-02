@@ -2324,7 +2324,8 @@ class EdgeDiffraction:
         if self.edge_paths:
             # Whether each wave's specular path is one the early stage would follow; the
             # rows on ways with edges in a row and those at a corner count by the side
-            # their paths were found on (_count).
+            # their paths were found on, and the reflections that cannot be by that side
+            # where their paths are in the class (_count).
             planes = reflections["planes"]
             classed = (
                 self._classed(listener, paths, edge, c["phi_s"], planes, found, max_delay_s),
@@ -2341,7 +2342,7 @@ class EdgeDiffraction:
             (lit,),
             (found,),
             near=near,
-            cannot=cannot,
+            cannot=(cannot,),
             in_line=in_line,
             moved=moved,
             classed=classed,
@@ -2714,26 +2715,12 @@ class EdgeDiffraction:
         for g, factor in on_ground:
             waves[g] *= factor
         # The reflections off a face of a solid whose plane the source side or the
-        # listener side lies in or behind, within the tolerance: near an end that fades
-        # their terms do not count whether their paths are found or not, as the others'
-        # do (_count).
+        # listener side lies in or behind, within the tolerance: their paths cannot be,
+        # and near an end that fades their terms do not count whether their paths are
+        # found or not, as the others' do (_count).
         tol = _TOLERANCE * self.size
-        solid = n < 2.0 - 1e-9
-        rho_r = r2 * sin_beta
-        cannot = np.column_stack(
-            [
-                np.zeros(len(edge), dtype=bool),
-                solid
-                & (
-                    (way["rho_s"] * np.sin(way["phi_s"]) <= tol)
-                    | (rho_r * np.sin(way["phi_r"]) <= tol)
-                ),
-                solid
-                & (
-                    (way["rho_s"] * np.sin(n * np.pi - way["phi_s"]) <= tol)
-                    | (rho_r * np.sin(n * np.pi - way["phi_r"]) <= tol)
-                ),
-            ]
+        cannot = _in_or_behind_faces(n, way["rho_s"], way["phi_s"], tol) | _in_or_behind_faces(
+            n, r2 * sin_beta, way["phi_r"], tol
         )
         corner_rows = np.zeros(count, dtype=bool)
         corner_rows[cornered] = True
@@ -2825,14 +2812,18 @@ class EdgeDiffraction:
         :meth:`_specular`; over two the path over the other edge alone that its geometric
         wave continues, :meth:`_alone`). At each edge a wave counts on the lit side of its
         boundary where its path is there, and on the dark side where it is not.
+        ``cannot`` holds one array (C, 3) for each edge too: the reflections whose paths
+        cannot be, at a solid's face whose plane the side before the edge or the one after
+        it lies in or behind (over one edge :meth:`_term_core`'s, over two
+        :meth:`_pair_waves`').
 
         Over one edge, returns (C, 3). Near an end that fades (``near``, C) every wave
-        counts, but for the reflections ``cannot`` (C, 3) (:meth:`_term_core`), which
-        count by the rule above only; and on the rows ``in_line`` of ways with edges in a
-        row (:meth:`_in_line`) the waves ``moved`` count too: those lit after the turns in
-        :meth:`_term_core` that were not on the lit side of their boundaries before.
-        Without ``near`` (and ``cannot``) no path is near an end that fades, and without
-        ``in_line`` (and ``moved``) none is on such a way.
+        counts, but for the reflections ``cannot``, which count by the rule above only;
+        and on the rows ``in_line`` of ways with edges in a row (:meth:`_in_line`) the
+        waves ``moved`` count too: those lit after the turns in :meth:`_term_core` that
+        were not on the lit side of their boundaries before. Without ``near`` (and
+        ``cannot``) no path is near an end that fades, and without ``in_line`` (and
+        ``moved``) none is on such a way.
 
         Over two edges, returns (C, 3, 3): the term of wave i at the first edge and wave
         j at the second counts where both waves do, but not where both are lit on the
@@ -2845,10 +2836,14 @@ class EdgeDiffraction:
         counts where it is, on both sides of its boundary, and on neither where it is
         not: the path over the edges and the path without the edge are there on the same
         sides, and the term's jump on its boundary is the path's. Only the side exactly
-        on the boundary follows whether the path is there (``lit``). Over one edge the
-        reflections ``cannot`` and the rows ``as_found`` (C,: on ways with edges in a
-        row, and at a corner, where the side comes from the path found through it) count
-        by the rules above."""
+        on the boundary follows whether the path is there (``lit``). The reflections
+        ``cannot``, at each edge, count by the rule above where their paths are in the
+        class, which has a path that cannot be by its order alone, and on neither side
+        where they are not: as the reflections off the same face count just in front of
+        its plane, where a path with more reflections than the early stage follows is
+        not in the class either. Over one edge the rows ``as_found`` (C,: on ways with
+        edges in a row, and at a corner, where the side comes from the path found through
+        it) count by the rules above."""
         if self.edge_paths and classed is None:
             raise ValueError("with edge_paths the terms count by their paths' class (classed)")
         each = [wave == (row >= 0) for wave, row in zip(lit, found, strict=True)]
@@ -2871,21 +2866,32 @@ class EdgeDiffraction:
             # 23 dB). Both sides alike, as the paths are the same either way, whichever end
             # is in the plane (``cannot``, _term_core). (A screen's faces along a way
             # through edges in a row are the incident wave's, _in_line.)
-            counted = each[0] if near is None else each[0] | (near[:, None] & ~cannot)
+            counted = each[0] if near is None else each[0] | (near[:, None] & ~cannot[0])
             if in_line is not None:
                 counted[in_line] |= moved
             if classed is None:
                 return counted
-            # With edge_paths, by the path's class, but the reflections that cannot be
-            # counted and the rows that count by the side their paths were found on.
-            kept = np.zeros(counted.shape, dtype=bool) if cannot is None else cannot.copy()
+            # With edge_paths, by the path's class; the reflections that cannot be by the
+            # side their paths were found on where the class has them, and the rows that
+            # count by that side by it alone.
+            out = classed[0]
+            if cannot is not None:
+                out = np.where(cannot[0], counted & out, out)
             if as_found is not None:
-                kept |= as_found[:, None]
-            return np.where(kept, counted, classed[0])
+                out = np.where(as_found[:, None], counted, out)
+            return out
         if classed is None:
             counted = each[0][:, :, None] & each[1][:, None, :]
         else:
-            counted = classed[0][:, :, None] & classed[1][:, None, :]
+            # By the paths' class at each edge, the reflections that cannot be by the side
+            # their paths were found on where the class has them.
+            sides = classed
+            if cannot is not None:
+                sides = [
+                    np.where(no, side & klass, klass)
+                    for side, klass, no in zip(each, classed, cannot, strict=True)
+                ]
+            counted = sides[0][:, :, None] & sides[1][:, None, :]
         # Where the first edge's wave is lit, the path continues the path over the second
         # edge alone, and its waves at the second edge are one with that path's; and
         # likewise where the second edge's wave is lit. Where both are, both paths over
@@ -3297,10 +3303,14 @@ class EdgeDiffraction:
         classed = None
         if self.edge_paths:
             # The paths over one edge alone that the geometric waves continue: without
-            # planes, or off the wave's face.
+            # planes, or off the wave's face; those that cannot be count by the side they
+            # are found on too (_count).
             none = np.full((len(e1), 0), -1, dtype=np.int64)
             classed = (self._within_top(e1, none), self._within_top(e2, none))
-        carried = self._count((lit1, lit2), (has1, has2), exact=exact, classed=classed)
+        cannot = (pair["cannot1"], pair["cannot2"])
+        carried = self._count(
+            (lit1, lit2), (has1, has2), cannot=cannot, exact=exact, classed=classed
+        )
         # In the coherent bands all the waves the path carries add in pressure, and add
         # to the paths over one edge in the impulse response.
         pressure = np.zeros((paths, *self.wavenumber.shape), dtype=complex)
@@ -3576,13 +3586,13 @@ class EdgeDiffraction:
         the first edge's point's round the second ``phi_12``, the length ``distance``; for
         the three waves at each edge (W, 3), the path over the other edge alone that each
         continues, ``has1`` and ``has2`` (or -1), their angles from their boundaries,
-        ``angle1`` and ``angle2``, and whether they are lit, ``lit1`` and ``lit2``; the
-        distance parameters ``kl1`` and ``kl2`` (W, B, M); the edges' waves ``first`` and
-        ``second`` (W, 3, B, M) and what all their terms share, ``common`` (W, B, M); and
-        ``exact`` (W,), the incident wave on its boundary where the path runs along a
-        face; ``rows`` (W,), the path of ``pair`` of each way. Per path (C): its first
-        edge ``out_e1``, its points ``out_p1`` and ``out_p2`` and its length
-        ``out_distance``."""
+        ``angle1`` and ``angle2``, whether they are lit, ``lit1`` and ``lit2``, and whether
+        their paths cannot be, ``cannot1`` and ``cannot2`` (as :meth:`_term_core`'s cannot);
+        the distance parameters ``kl1`` and ``kl2`` (W, B, M); the edges' waves ``first``
+        and ``second`` (W, 3, B, M) and what all their terms share, ``common`` (W, B, M);
+        and ``exact`` (W,), the incident wave on its boundary where the path runs along a
+        face; ``rows`` (W,), the path of ``pair`` of each way. Per path (C): its first edge
+        ``out_e1``, its points ``out_p1`` and ``out_p2`` and its length ``out_distance``."""
         model, edges = self.model, self.edges
         tolerance = _TOLERANCE * self.size
         e1, e2, d1, d2 = pair["e1"], pair["e2"], pair["d1"], pair["d2"]
@@ -3742,6 +3752,17 @@ class EdgeDiffraction:
         # also exactly on their common boundary.
         for lit, faces in ((lit1, leave), (lit2, graze)):
             lit[:, 1:] = np.where(faces, lit[:, :1], lit[:, 1:])
+        # The reflections whose paths over the other edge alone cannot be, as over one
+        # edge (_term_core): at a solid's face whose plane the side before the edge or the
+        # one after it lies in or behind, within the tolerance; at the first edge the
+        # source side and the second edge's point, at the second the first edge's point
+        # and the listener side.
+        cannot1 = _in_or_behind_faces(n1, rho_s1, phi_s1, tolerance) | _in_or_behind_faces(
+            n1, rho_21, phi_21, tolerance
+        )
+        cannot2 = _in_or_behind_faces(n2, rho_12, phi_12, tolerance) | _in_or_behind_faces(
+            n2, rho_r2, phi_r2, tolerance
+        )
 
         # The distance parameters: the source's wave at the first edge, and at the second
         # the first edge's wave, whose radii of curvature are r1 across the path and
@@ -3922,6 +3943,8 @@ class EdgeDiffraction:
             "angle2": angle2,
             "lit1": lit1,
             "lit2": lit2,
+            "cannot1": cannot1,
+            "cannot2": cannot2,
             "kl1": kl1,
             "kl2": kl2,
             "first": first,
@@ -4618,6 +4641,21 @@ def _in_front_of_faces(n, phi, along=None) -> np.ndarray:
     if along is not None:
         out[:, 1:] &= ~along
     return out
+
+
+def _in_or_behind_faces(n, rho, phi, tolerance) -> np.ndarray:
+    """(C, 3) for each wave of the paths over edges with wedges ``n`` (C,), whether the
+    point ``phi`` (C,) round the edge from face 0, ``rho`` (C,) from the edge's line, lies
+    in or behind the plane of the wave's face, within ``tolerance``, where the edge is a
+    solid's: never for the incident wave, nor at a free edge."""
+    solid = n < 2.0 - 1e-9
+    return np.column_stack(
+        [
+            np.zeros(len(n), dtype=bool),
+            solid & (rho * np.sin(phi) <= tolerance),
+            solid & (rho * np.sin(n * np.pi - phi) <= tolerance),
+        ]
+    )
 
 
 def _reflections_of(c: dict) -> dict:
