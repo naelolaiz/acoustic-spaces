@@ -103,7 +103,7 @@ from acoustic_spaces.engine.early import (
     _over,
     held,
 )
-from acoustic_spaces.engine.edge_paths import _backwards, _packed, chain_keys
+from acoustic_spaces.engine.edge_paths import _backwards, _next_to, _packed, chain_keys
 from acoustic_spaces.engine.model import (
     MAX_CROSSINGS,
     TraceModel,
@@ -3267,10 +3267,14 @@ class EdgeDiffraction:
         whose geometric wave is the incident wave's (a face along a way with edges in a
         row, :meth:`_in_line`). The path's diffracted wave is that of the planes before
         the edge, mirroring the source in turn, and those after it, mirroring the
-        listener in turn, the last first."""
+        listener in turn, the last first; with edge_paths a plane the edge stands on is
+        written after it (:meth:`_standing_after`)."""
         model, edges = self.model, self.edges
         count, _, m = planes.shape
         before, after = planes[:, 0], planes[:, 1]
+        source_planes, listener_planes = before, after
+        if self.edge_paths:
+            source_planes, listener_planes = self._standing_after(edge, before, after)
         width = max(3, 2 * m + 1)
         sequences = np.full((count, 3, width), -1, dtype=np.int64)
         sequences[:, :, : 2 * m + 1] = _wave_sequences(edges, edge, planes)
@@ -3293,7 +3297,58 @@ class EdgeDiffraction:
             sequences, order, image, with_faces = (
                 values[wave] for values in (sequences, order, image, with_faces)
             )
-        return (sequences, order, image, with_faces, front), (_packed(before), _backwards(after))
+        diffracted = (_packed(source_planes), _backwards(listener_planes))
+        return (sequences, order, image, with_faces, front), diffracted
+
+    def _standing_after(self, edge, before, after) -> tuple[np.ndarray, np.ndarray]:
+        """The planes of paths over ``edge`` (C,) before it, ``before`` (C, m: from the
+        source on, -1 for none), and after it, ``after`` (C, k: from the edge on), with
+        each plane the edge stands on that comes next to the edge before it (past planes
+        perpendicular to it, as the early stage swaps them) written next to it after it,
+        for the path's diffracted wave. Returns the planes before (C, m) and after
+        (C, m + k), each run first and -1 after it.
+
+        A plane the edge stands on closes an end of it, where the edge goes on as its
+        image (Edges.closed): the plane is across the edge's line and holds that end.
+        Past that end the path over the edge's image, off that plane just before it, is
+        the path over the edge off the plane just after it, mirrored in the plane: the
+        two touch the end at one point, and are one wave from one image of the source to
+        one image of the listener (the source's image without the plane, the listener's
+        with it). Leaving a plane out may bring another the edge stands on next to it
+        (its other end's): that one is written before it."""
+        model, edges = self.model, self.edges
+        before = _packed(np.asarray(before, dtype=np.int64))
+        after = np.asarray(after, dtype=np.int64)
+        moved = []
+        closing = math.cos(math.radians(_CLOSING_DEG))
+        tol = 1e-6 * self.size  # as end_fades takes the ends
+        while True:
+            plane = np.maximum(before, 0)
+            normal, offset = model.plane_normal[plane], model.plane_offset[plane]
+            across = np.abs(np.einsum("cmi,ci->cm", normal, edges.direction[edge])) >= closing
+            stands = np.zeros(before.shape, dtype=bool)
+            for end, point in enumerate((edges.start, edges.end)):
+                holds = np.abs(np.einsum("cmi,ci->cm", normal, point[edge]) - offset) <= tol
+                stands |= self.closed[edge, end][:, None] & holds
+            stands &= across & (before >= 0)
+            rows = np.flatnonzero(stands.any(axis=1))
+            if len(rows):
+                stands[rows] &= _next_to(model, before[rows], True)
+                rows = rows[stands[rows].any(axis=1)]
+            if not len(rows):
+                break
+            # The one nearest the edge.
+            last = stands.shape[1] - 1 - np.argmax(stands[rows, ::-1], axis=1)
+            taken = np.full(len(before), -1, dtype=np.int64)
+            taken[rows] = before[rows, last]
+            before[rows, last] = -1
+            before = _packed(before)
+            moved.append(taken)
+        # The last one written after the edge comes first; m columns, -1 where none.
+        written = np.full((len(before), before.shape[1]), -1, dtype=np.int64)
+        for column, planes in enumerate(moved[::-1]):
+            written[:, column] = planes
+        return before, _packed(np.hstack([written, after]))
 
     def _double_waves(self, e1, e2, phi_s1, phi_12, planes=None):
         """The waves the terms of paths over two edges continue and are part of
@@ -3315,7 +3370,8 @@ class EdgeDiffraction:
         planes after, mirroring the listener the last first); bent at the second, of the
         path over the second edge alone from the first edge's wave i (off the planes
         before, that wave's face and the planes between, mirroring the source in turn)
-        to the listener side."""
+        to the listener side. With edge_paths a plane the edge a term is bent at stands
+        on is written after that edge (:meth:`_standing_after`)."""
         model, edges = self.model, self.edges
         count = len(e1)
         if planes is None:
@@ -3340,16 +3396,22 @@ class EdgeDiffraction:
             np.ones((count, 3, 3), dtype=bool),
             front1[:, :, None] & front2[:, None, :],
         )
-        from_source = _packed(before)
-        to_listener = _backwards(after)
+        source_planes, between_planes = before, between
+        if self.edge_paths:
+            source_planes, between_planes = self._standing_after(e1, before, between)
         bent1 = (
-            np.repeat(from_source[:, None], 3, axis=1),
-            np.stack([_backwards(np.hstack([between, face, after])) for face in face2], axis=1),
+            np.repeat(_packed(source_planes)[:, None], 3, axis=1),
+            np.stack(
+                [_backwards(np.hstack([between_planes, face, after])) for face in face2], axis=1
+            ),
             front2,
         )
+        sides = [(np.hstack([before, face, between]), after) for face in face1]
+        if self.edge_paths:
+            sides = [self._standing_after(e2, *planes_of) for planes_of in sides]
         bent2 = (
-            np.stack([_packed(np.hstack([before, face, between])) for face in face1], axis=1),
-            np.repeat(to_listener[:, None], 3, axis=1),
+            np.stack([_packed(source_side) for source_side, _ in sides], axis=1),
+            np.stack([_backwards(listener_side) for _, listener_side in sides], axis=1),
             front1,
         )
         return geometric, (bent1, bent2)

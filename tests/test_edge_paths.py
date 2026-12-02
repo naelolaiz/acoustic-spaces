@@ -16,17 +16,18 @@ paths over two edges fade out past the ends of their edges and count alike in bo
 modules, the waves of the paths over edges count where their paths without the edge
 are ones the early stage would follow (by its orders, outdoors with the ground's
 bounces free, and in wind as in still air), on both sides of their boundaries, the
-level past the end of a screen in a row steps little, and a way over edges in a row
-with a reflection between them is one as the others. With it the fade gives the paths
-over edges the edge diffraction leaves to it as paths of their own: in the w scene each
-path is there once and is BTM's, whichever module evaluates it, and the level steps
-little where a leg meets the screen's top, and where a path off a wall and over a top
-that crosses the wall's end leaves the wall there; the paths over two edges by a wall
-in line count alike in both modules; and the fade nets nothing with the edge
-diffraction's paths. A path over edges has the same waves and spectrum whichever module
-evaluates it, however many paths are taken with it, and the fade's paths over two edges
-are the same whether the paths over one edge reflect on one side of their edge or on
-both."""
+level past the end of a screen in a row steps little, a way over edges in a row with a
+reflection between them is one as the others, and a path over an edge past an end it
+stands on is one wave with the path over the edge off that plane after it. With it the
+fade gives the paths over edges the edge diffraction leaves to it as paths of their own:
+in the w scene each path is there once and is BTM's, whichever module evaluates it, and
+the level steps little where a leg meets the screen's top, and where a path off a wall
+and over a top that crosses the wall's end leaves the wall there; the paths over two
+edges by a wall in line count alike in both modules; and the fade nets nothing with the
+edge diffraction's paths. A path over edges has the same waves and spectrum whichever
+module evaluates it, however many paths are taken with it, and the fade's paths over two
+edges are the same whether the paths over one edge reflect on one side of their edge or
+on both."""
 
 from __future__ import annotations
 
@@ -3665,3 +3666,107 @@ def test_with_edge_paths_a_way_in_a_row_reflected_between_its_edges_is_one_as_th
     for name in ("direct", "wall"):
         np.testing.assert_allclose(level[name], above[name], atol=0.05, err_msg=name)
     np.testing.assert_allclose(level["all"], above["all"], atol=0.2)
+
+
+def _archway_edge_diffraction() -> tuple:
+    """The edge diffraction of the archway example (:func:`_archway_room`) with the switch
+    on (EarlyStage._edge_paths), the listener it was asked for last and the specular paths
+    there."""
+    room = _archway_room(False)
+    room.scene.simulation.early._edge_paths = True
+    got: dict = {}
+    apply = EdgeDiffraction.apply
+
+    def keep_apply(self, listener, paths, *args, **kwargs):
+        got.update(d=self, listener=np.asarray(listener, dtype=float), paths=paths)
+        return apply(self, listener, paths, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(EdgeDiffraction, "apply", keep_apply)
+        early_paths(room)
+    return got["d"], got["listener"], got["paths"]
+
+
+def test_with_edge_paths_a_plane_an_edge_stands_on_is_written_after_it_for_its_wave() -> None:
+    """The corners of the archway's arch stand on the floor and reach the ceiling: past
+    either end each goes on as its image in that plane (Edges.closed). The path over the
+    image past the foot, off the floor just before the corner, is the path over the
+    corner off the floor just after it, mirrored in the floor: one diffracted wave, from
+    the source's image without the floor to the listener's with it. With the switch on
+    (EarlyStage._edge_paths) both are written with the floor after the corner
+    (EdgeDiffraction._standing_after), also with a wall perpendicular to the floor between
+    the floor and the corner, and the ceiling, which comes next to the corner once the
+    floor is after it, ahead of the floor; a wall along the corner stays where it is. The
+    paths over one corner have one diffracted wave either way
+    (EdgeDiffraction._single_waves), and so do the paths over two corners at each corner
+    a term is bent at (EdgeDiffraction._double_waves)."""
+    d, listener, paths = _archway_edge_diffraction()
+    model, edges = d.model, d.edges
+    corner, other = _upright_edge(edges, 10.0, 5.0), _upright_edge(edges, 10.4, 3.0)
+    assert d.closed[[corner, other]].all()
+    floor, ceiling = _plane(model, 2, 0.0), _plane(model, 2, 3.2)
+    wall, far = _plane(model, 1, 8.0), _plane(model, 0, 0.0)
+
+    def written(before: list, after: list) -> tuple:
+        runs = [np.array([run + [-1] * (3 - len(run))]) for run in (before, after)]
+        moved = d._standing_after(np.array([corner]), *runs)
+        return tuple([p for p in run[0].tolist() if p >= 0] for run in moved)
+
+    assert written([floor], []) == ([], [floor])
+    assert written([floor, wall], [far]) == ([wall], [floor, far])
+    assert written([ceiling, floor], []) == ([], [ceiling, floor])
+    assert written([wall], [floor]) == ([wall], [floor])
+    assert written([far, wall], []) == ([far, wall], [])
+
+    def one_wave(*pairs) -> None:
+        # Each pair: the planes of one side of the two writings, mirroring the same point.
+        for first, second in pairs:
+            np.testing.assert_array_equal(d._mirror(first[None]), d._mirror(second[None]))
+
+    # Over one corner: off the wall, then the floor and over the corner, and off the wall,
+    # over the corner and then off the floor; each to the listener off the far wall.
+    planes = np.full((2, 2, 2), -1, dtype=np.int64)
+    planes[0, 0], planes[0, 1, 0] = (wall, floor), far
+    planes[1, 0, 0], planes[1, 1] = wall, (floor, far)
+    source_side = np.stack(
+        [
+            model.mirror(model.mirror(d.source[None], [wall]), [floor])[0],
+            model.mirror(d.source[None], [wall])[0],
+        ]
+    )
+    phi_s = edges.frame(np.array([corner, corner]), source_side)[2]
+    _, (before, after) = d._single_waves(
+        listener, paths, np.array([corner, corner]), phi_s, source_side, planes, np.full((2, 3), -1)
+    )
+    one_wave((before[0], before[1]), (after[0], after[1]))
+    # Over two corners, the floor before the first, between them, or after the second.
+    planes = np.full((3, 3, 1), -1, dtype=np.int64)
+    planes[0, 0, 0], planes[1, 1, 0], planes[2, 2, 0] = floor, floor, floor
+    e1, e2 = np.full(3, corner), np.full(3, other)
+    _, (bent1, bent2) = d._double_waves(e1, e2, np.full(3, 1.0), np.full(3, 1.0), planes)
+    for k in range(3):
+        one_wave((bent1[0][0, k], bent1[0][1, k]), (bent1[1][0, k], bent1[1][1, k]))
+        one_wave((bent2[0][1, k], bent2[0][2, k]), (bent2[1][1, k], bent2[1][2, k]))
+
+
+def test_with_edge_paths_the_level_goes_on_past_the_foot_of_an_edge_in_the_energy_bands() -> None:
+    """Behind the archway's wall, between y = 6.32 and 6.33 m, paths over the arch's
+    corner go on past its foot as paths over its image in the floor
+    (test_edge_fade's test_a_term_goes_on_past_the_foot_of_its_edge_as_the_edge_s_image).
+    With the switch on (EarlyStage._edge_paths), in the bands where the paths add in
+    energy (250 Hz to 1 kHz), the level changes over that centimetre as over the
+    centimetres either side, within 0.004 dB: the path off the floor before the corner and
+    the one off it after the corner are one diffracted wave
+    (EdgeDiffraction._standing_after). Taken as two waves they step the level there by
+    0.012 dB at 250 Hz and 0.010 dB at 500 Hz."""
+    scene = Scene.from_yaml(EXAMPLES / "archway" / "scene.yaml")
+    room = Room.from_scene(scene)
+    listener = next(item for item in scene.listeners if item.name == "behind the wall")
+    levels = []
+    for at in (6.31, 6.32, 6.33, 6.34):
+        moved = listener.model_copy(update={"position": (7.6, at, 1.2)})
+        moved_room = Room.from_scene(scene.model_copy(update={"listeners": [moved]}), reuse=room)
+        moved_room.scene.simulation.early._edge_paths = True
+        levels.append(10 * np.log10(total_energy(early_paths(moved_room, "singer", moved.name))))
+    change = np.diff(levels, axis=0)[:, 2:5]
+    assert np.abs(change[1] - 0.5 * (change[0] + change[2])).max() < 0.004
