@@ -3997,6 +3997,19 @@ class EdgeDiffraction:
         kl1, kl2 = k * length1[:, None, None], k * length2[:, None, None]
         factors1 = self._face_factors(e1, sin1, phi_s1)
         factors2 = self._face_factors(e2, sin2, phi_12)
+        if self.edge_paths:
+            # Where the first edge's point lies in the plane of a face of the second (two
+            # edges in one plane), the wave comes to the second edge along that plane and
+            # meets the face at grazing incidence, where a plane wave's reflection factor
+            # turns over to -1. Taken the other way round, the path leaves that edge first,
+            # along the plane, and the face's reflection is taken at the angle of the wave
+            # from the other side. So there it is taken at the angle of the wave that goes
+            # on to the listener side: the same both ways round.
+            planar = _in_face_planes(n2, rho_12, phi_12, tolerance)
+            rows = np.flatnonzero(planar.any(axis=1))
+            if len(rows):
+                onward = self._face_factors(e2[rows], sin2[rows], phi_r2[rows])
+                factors2[rows] = np.where(planar[rows, :, None, None], onward, factors2[rows])
         # The wave along a face between the two edges (see _along_faces).
         loss = self._along_faces(factors1, factors2, e1, e2, leave, graze, r1)
         forward = _phase_curvature(n1, phi_21, phi_s1, kl1, factors1, angle1)
@@ -4537,6 +4550,17 @@ def _on_faces(phi, rho, n, tolerance) -> np.ndarray:
     out = np.column_stack([phi * rho <= tolerance, (np.pi * n - phi) * rho <= tolerance])
     out[:, 1] &= ~out[:, 0]
     return out
+
+
+def _in_face_planes(n, rho, phi, tolerance) -> np.ndarray:
+    """(C, 2) whether points ``phi`` round edges open over ``n`` pi, ``rho`` from them,
+    lie in the plane of face 0 or of face n, on either side of the edge."""
+    return np.column_stack(
+        [
+            rho * np.abs(np.sin(phi)) <= tolerance,
+            rho * np.abs(np.sin(n * np.pi - phi)) <= tolerance,
+        ]
+    )
 
 
 def _beyond_faces(phi, rho, n, tolerance) -> np.ndarray:

@@ -2831,6 +2831,105 @@ def test_with_edge_paths_a_path_over_crossed_edges_takes_the_jump_of_the_one_ove
         np.testing.assert_allclose(levels[x, True], levels[x, False], rtol=0.0, atol=0.01)
 
 
+#: A block's corner and a screen in one plane: the block on the side x <= 0, y >= 0 (its
+#: front in the plane y = 0, its side in x = 0), and a screen in the plane y = 0 from
+#: x = 4 m on; the corner's edge (x = 0) and the screen's end (x = 4 m) are upright.
+_IN_PLANE = [
+    [(-40.0, 0.0, -40.0), (0.0, 0.0, -40.0), (0.0, 0.0, 10.0), (-40.0, 0.0, 10.0)],
+    [(0.0, 0.0, -40.0), (0.0, 40.0, -40.0), (0.0, 40.0, 10.0), (0.0, 0.0, 10.0)],
+    [(4.0, 0.0, -40.0), (44.0, 0.0, -40.0), (44.0, 0.0, 10.0), (4.0, 0.0, 10.0)],
+]
+#: The source in front of the block and the screen, and the listener behind the screen.
+_IN_PLANE_SOURCE, _IN_PLANE_LISTENER = (20.4, -8.0, 0.0), (18.0, 8.0, 0.0)
+
+
+def _in_plane_pairs(folder: Path, swapped: bool, absorption: float) -> dict:
+    """The fade's paths over the corner's edge and the screen's end of _IN_PLANE, with no
+    reflection, from the source to the listener (from the listener to the source for
+    ``swapped``): first_order, image sources, pressure up to 500 Hz, faces of
+    ``absorption``, with the switch on (EarlyStage._edge_paths). By the order of the two
+    edges from the source to the listener ("corner, end" or "end, corner"), each one's
+    pressure (its counted waves) over the free-field direct sound at 63 and 125 Hz,
+    averaged over each band's frequencies."""
+    source, listener = _IN_PLANE_SOURCE, _IN_PLANE_LISTENER
+    if swapped:
+        source, listener = listener, source
+    early = {"diffraction": "first_order", "method": "image_sources", "coherent_max_band_hz": 500}
+    name = f"in_plane_{swapped}_{absorption}"
+    room = edge_diffraction._room(
+        folder, name, _IN_PLANE, source, listener, {"early": early}, absorption=absorption
+    )
+    room.scene.simulation.early._edge_paths = True
+    found = []
+    doubles = EdgeFade._doubles
+
+    def keep(self, *args, **kwargs):
+        out = doubles(self, *args, **kwargs)
+        found.append((self, out))
+        return out
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(EdgeFade, "_doubles", keep)
+        early_paths(room, threads=1)
+    fade, out = found[-1]
+    edges, chains = fade.edges, out["chains"]
+    terms = chains["terms"]
+    length = float(np.linalg.norm(np.subtract(listener, source)))
+    k = fade.d.wavenumber[:2]  # (2, M)
+    direct = np.exp(-1j * k * length) / (np.sqrt(4.0 * np.pi) * length)
+    names = {0.0: "corner", 4.0: "end"}
+    rows = {}
+    for i, pair in enumerate(chains["edges"]):
+        ends = np.concatenate([edges.start[pair], edges.end[pair]])
+        if not np.allclose(ends[:, 1], 0.0) or np.any(chains["key"]["planes"][i] >= 0):
+            continue
+        x = [float(v) for v in edges.start[pair, 0]]
+        if not (set(x) <= set(names) and np.allclose(ends[:, 0], np.tile(x, 2))):
+            continue
+        ways = np.flatnonzero(terms["chain"] == i)
+        counted = terms["counted"][ways][:, :, :, None, None]
+        pressure = np.sum(terms["waves"][ways] * counted, axis=(0, 1, 2))[:2]
+        order = [names[v] for v in x]
+        if swapped:
+            order = order[::-1]
+        rows[", ".join(order)] = np.mean(pressure / direct, axis=1)
+    return rows
+
+
+def test_with_edge_paths_a_path_over_two_edges_in_one_plane_is_the_same_both_ways_round(
+    tmp_path: Path,
+) -> None:
+    """A block's corner and a screen's end in one plane, with a gap between them
+    (_IN_PLANE, faces absorbing 0.1, pressure up to 500 Hz, first_order), with the switch
+    on (EarlyStage._edge_paths): each path over the two edges (either order) has the same
+    pressure from the source as, taken the other way round, from the listener, within
+    1e-9 of it. Its wave comes to the second edge along the plane of that edge's faces,
+    where a plane wave's reflection factor is -1 at grazing incidence; there the face's
+    reflection is taken at the angle of the wave on to the listener side, as the path the
+    other way round takes it at its first edge (EdgeDiffraction._pair_waves). Each is at
+    most 0.001 of the direct sound at 63 and 125 Hz, and 0 with rigid faces, as BTM's:
+    BTM's path over a thin rigid screen's end with the way in or out in the screen's plane
+    is 0, its coefficient there being 0 (validation/edge_diffraction.py, _beta). As the
+    faces' absorption goes to 0 the pressure goes to the rigid faces': with faces
+    absorbing 1e-4 each is at most 1e-5 of the direct sound (a plane wave's factor at
+    grazing incidence is -1 for any absorption above 0, and 1 for none)."""
+    plain = _in_plane_pairs(tmp_path, False, 0.1)
+    swapped = _in_plane_pairs(tmp_path, True, 0.1)
+    assert set(plain) == set(swapped) == {"corner, end", "end, corner"}
+    for order in plain:
+        np.testing.assert_allclose(swapped[order], plain[order], rtol=1e-9, atol=0.0)
+        assert np.all(np.abs(plain[order]) <= 1e-3)
+    rigid = _in_plane_pairs(tmp_path, False, 0.0)
+    assert set(rigid) == {"corner, end", "end, corner"}
+    for order, pressure in rigid.items():
+        np.testing.assert_allclose(pressure, 0.0, rtol=0.0, atol=1e-12, err_msg=order)
+    nearly = _in_plane_pairs(tmp_path, False, 1e-4)
+    assert set(nearly) == {"corner, end", "end, corner"}
+    for order, pressure in nearly.items():
+        assert np.all(np.abs(pressure) <= 1e-5), order
+    assert abs(float(edge_diffraction._beta(0.5, 2.0, np.pi, 1.0))) < 1e-12
+
+
 def _wall_in_line(y: float, on: bool) -> Room:
     """A rigid building 10 m deep outdoors, its wall along y = 0 from x = 10 to 20 m (the
     building on the side y < 0) and 6 m high, the source at (0, ``y``, 1) and the
