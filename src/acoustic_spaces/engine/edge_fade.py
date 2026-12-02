@@ -941,9 +941,17 @@ class EdgeFade:
         (:data:`MIN_RELATIVE_ENERGY` of the direct sound in free field) in some band.
         With edge_paths the pieces are those of the paths over edges in their own
         geometry (:meth:`_chain_terms`), each path's as the edge diffraction makes them
-        (:meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._chain_pieces`)."""
+        (:meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._chain_pieces`).
+        The edge diffraction's paths over edges that it left to this floor
+        (:attr:`~acoustic_spaces.engine.diffraction.EdgeDiffraction.unfloored`) are
+        kept where they carry that energy too, once all the pieces are in."""
+        unfloored = self.d.unfloored
+        below = None
+        if unfloored is not None and unfloored[0] is paths:
+            below = unfloored[1]
+            self.d.unfloored = None  # its paths are floored here
         if not terms["count"]:
-            return paths
+            return self._floored(paths, below, terms["floor"])
         energy = terms.pop("energy")  # the terms are used once
         late = slice(self.d.coherent, None)
         if self.d.coherent < energy.shape[1]:
@@ -976,6 +984,7 @@ class EdgeFade:
             resolved, has = clusters.resolve(base + terms["count"])
             paths = self.d.settled(paths, resolved[:base], has[:base])
             energy[:, late] = resolved[base:]
+        paths = self._floored(paths, below, terms["floor"])
         idx = np.flatnonzero(energy.max(axis=1) >= terms["floor"])
         if len(idx) == 0:
             return paths
@@ -1002,6 +1011,18 @@ class EdgeFade:
             cosines=cosines if self.d.coherent else [],
         )
         return EarlyReflections.concatenate([paths, added], paths.energy.shape[1])
+
+    @staticmethod
+    def _floored(paths: EarlyReflections, rows, floor: float) -> EarlyReflections:
+        """``paths`` without those of their ``rows`` (the edge diffraction's paths over
+        edges that it left to the floor, or None) that carry less than ``floor`` in every
+        band."""
+        if rows is None:
+            return paths
+        low = rows[~(paths.energy[rows].max(axis=1) >= floor)]
+        if not len(low):
+            return paths
+        return paths[np.setdiff1d(np.arange(len(paths)), low)]
 
     def _highest(self, paths: EarlyReflections) -> int:
         """The highest order of the candidates and of ``paths`` (the specular paths

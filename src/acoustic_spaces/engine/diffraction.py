@@ -1453,6 +1453,10 @@ class EdgeDiffraction:
         #: The paths :meth:`apply` returned last and its paths over edges in a row
         #: (:meth:`_in_line`) that carry too little to be among them, or None.
         self.unheard: tuple[EarlyReflections, EarlyReflections] | None = None
+        #: The paths :meth:`apply` returned last without the floor (``floored`` False)
+        #: and the rows of its paths over edges among them, which the edge fade's join
+        #: leaves out where they carry too little (EdgeFade.join), or None.
+        self.unfloored: tuple[EarlyReflections, np.ndarray] | None = None
         #: The paths over edges :meth:`apply` evaluated last, also those that carry too
         #: little to be among the paths it returned: "single" (over one edge) and
         #: "double" (over two) where it has some, each as :meth:`_chain_record` gives
@@ -1601,7 +1605,11 @@ class EdgeDiffraction:
         )
 
     def apply(
-        self, listener: np.ndarray, paths: EarlyReflections, max_delay_s: float
+        self,
+        listener: np.ndarray,
+        paths: EarlyReflections,
+        max_delay_s: float,
+        floored: bool = True,
     ) -> EarlyReflections:
         """``paths`` (the specular paths from the source to ``listener``) with the
         diffracted sound up to ``max_delay_s``: specular paths near the edges' shadow
@@ -1610,9 +1618,14 @@ class EdgeDiffraction:
         their terms (:mod:`~acoustic_spaces.engine.clusters`) are kept in
         :attr:`ledger` with the paths returned, for the edge fade to add to; and every
         path over edges evaluated, with its key and waves, and the paths over one edge
-        tried, in :attr:`chains`."""
+        tried, in :attr:`chains`. Paths over edges that carry less than the floor
+        (:data:`MIN_RELATIVE_ENERGY` of the direct sound in free field) in every band
+        are left out; with ``floored`` False (edge_paths, the edge fade's pieces still to
+        join theirs), where some bands add in energy they stay, with their pieces, and
+        :attr:`unfloored` names them, for the fade's join to leave out once all the
+        pieces of their waves are in (EdgeFade.join)."""
         listener = np.asarray(listener, dtype=float)
-        self.ledger = self.unheard = self.chains = None
+        self.ledger = self.unheard = self.chains = self.unfloored = None
         if len(self.edges) == 0:
             return paths
         self.chains = {}
@@ -1650,11 +1663,13 @@ class EdgeDiffraction:
         # The direct sound in free field; a listener on the source counts as just off it.
         squared = max(float(np.sum((listener - self.source) ** 2)), (_TOLERANCE * self.size) ** 2)
         floor = MIN_RELATIVE_ENERGY / (4.0 * np.pi * squared)
+        # Where the edge fade's pieces still join the waves, the floor waits for them.
+        later = not floored and clusters is not None
         parts, ids = [paths], [np.arange(len(paths))]
         quiet = np.zeros(0, dtype=np.int64)
         for found, start in zip((single, double), starts, strict=True):
             if found is not None:
-                emitted, idx = self._emit(listener, found, floor, max_delay_s)
+                emitted, idx = self._emit(listener, found, None if later else floor, max_delay_s)
                 parts.append(emitted)
                 ids.append(start + idx)
                 if found is single:
@@ -1668,7 +1683,10 @@ class EdgeDiffraction:
         ids = np.concatenate(ids)
         delay = np.concatenate([p.delay_s for p in parts])
         mapping = np.full(count, -1, dtype=np.int64)
-        mapping[ids[np.argsort(delay, kind="stable")]] = np.arange(len(ids))
+        arrived = ids[np.argsort(delay, kind="stable")]
+        mapping[arrived] = np.arange(len(ids))
+        if later:
+            self.unfloored = (out, np.flatnonzero(arrived >= starts[0]))
         for name, start in zip(("single", "double"), starts, strict=True):
             if name in self.chains:
                 self.chains[name]["path"] = mapping[start + self.chains[name]["chain"]]
@@ -4093,17 +4111,17 @@ class EdgeDiffraction:
             self._edge_pair_cache = pairs[mark[pairs[:, 1], pairs[:, 0]]].astype(np.int64)
         return self._edge_pair_cache
 
-    def _emit(self, listener, found: dict, floor: float, max_delay_s: float, rows=None):
+    def _emit(self, listener, found: dict, floor: float | None, max_delay_s: float, rows=None):
         """The paths in ``found`` (from :meth:`_single` or :meth:`_double`) that carry
-        at least ``floor`` in some band (or those of ``rows``, whatever they carry) and
-        arrive by ``max_delay_s``, and their rows there."""
+        at least ``floor`` in some band (all of them with None; or those of ``rows``,
+        whatever they carry) and arrive by ``max_delay_s``, and their rows there."""
         energy, distance = found["energy"], found["distance"]
         bands = self.model.absorption.shape[1]
         keep = distance / self.speed_of_sound <= max_delay_s
-        if rows is None:
-            keep &= energy.max(axis=1) >= floor
-        else:
+        if rows is not None:
             keep &= np.isin(np.arange(len(distance)), rows)
+        elif floor is not None:
+            keep &= energy.max(axis=1) >= floor
         idx = np.flatnonzero(keep)
         if len(idx) == 0:
             return EarlyReflections.empty(bands), idx

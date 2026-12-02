@@ -1283,8 +1283,8 @@ def _pieces_captured(room: Room) -> dict:
             got["given"][within[-1]] = args
         return chain_pieces(self, *args, **kwargs)
 
-    def keep_apply(self, listener, paths, max_delay_s):
-        got["out"] = apply(self, listener, paths, max_delay_s)
+    def keep_apply(self, listener, paths, max_delay_s, **kwargs):
+        got["out"] = apply(self, listener, paths, max_delay_s, **kwargs)
         got.update(d=self, ledger=self.ledger[1])
         return got["out"]
 
@@ -2405,44 +2405,194 @@ def test_with_edge_paths_the_w_scene_s_paths_are_btm_s_term_by_term(
         np.testing.assert_allclose(rows[name], btm[name], rtol=0.0, atol=tolerance, err_msg=name)
 
 
-@pytest.mark.parametrize("where", ["w_0.5", "w_0.62", "w_0.668", "garden"])
+@pytest.mark.parametrize("where", ["w_0.5", "w_0.62", "w_0.668", "w_0.62_energy", "garden"])
 def test_with_edge_paths_who_evaluates_a_path_over_edges_changes_no_number(
     tmp_path: Path, where: str
 ) -> None:
-    """In the w scene (pressure up to 500 Hz) and in the street example's garden (the car
-    at x = -41.61 m), with the switch on (EarlyStage._edge_paths), first_order and
-    second_order give the same paths: in second_order the edge diffraction evaluates
-    the paths over two edges without planes, D(E0, E) and D(F, E) in the w scene, in
-    first_order the fade does (EdgeFade._double_rows; in the garden some of them on two
-    ways), each path as the edge diffraction's own, with its points, faces,
-    reflections' cosines and energy, bit for bit in the bands that add in pressure, and
-    its spectrum there (in the garden within 1e-15 of its level: the last bits of a few
-    differ). In the other bands to 1e-5: the edge diffraction's paths that carry less
-    than its floor (some 600 m long, over the far ends of the edges in the w scene)
-    leave their pieces' energy to the other pieces of their waves
-    (EdgeDiffraction.apply, before the fade's pieces join), the fade's keep theirs
-    (EdgeFade.join)."""
+    """In the w scene (pressure up to 500 Hz, or every band in energy) and in the street
+    example's garden (the car at x = -41.61 m), with the switch on
+    (EarlyStage._edge_paths), first_order and second_order give the same paths: in
+    second_order the edge diffraction evaluates the paths over two edges without
+    planes, D(E0, E) and D(F, E) in the w scene, in first_order the fade does
+    (EdgeFade._double_rows; in the garden some of them on two ways), each path as the
+    edge diffraction's own, with its points, faces, reflections' cosines and energy,
+    bit for bit in the bands that add in pressure, and its spectrum there (in the
+    garden within 1e-15 of its level: the last bits of a few differ). In the other
+    bands within 1e-12 of its energy (the waves take their pieces in another order):
+    the edge diffraction's paths that carry less than the floor before the fade's
+    pieces join their waves stay, with their pieces, until the fade's join leaves out
+    those that still do (EdgeDiffraction.apply without the floor, EdgeFade.join). With
+    every band in energy at 0.62 m there are 13 paths both ways: in second_order D(E,
+    E0), the edge diffraction's there, carries less than the floor before the fade's
+    pieces join its waves and more after."""
 
     def run(mode: str):
         if where == "garden":
             room = Room.from_scene(_garden_scene(mode))
             room.scene.simulation.early._edge_paths = True
             return early_paths(room, threads=1)
-        return _w_paths(tmp_path, float(where[2:]), mode)[0]
+        top, coherent = float(where.split("_")[1]), None if where.endswith("energy") else 500
+        return _w_paths(tmp_path, top, mode, coherent)[0]
 
     first, second = run("first_order"), run("second_order")
+    if where == "w_0.62_energy":
+        assert len(first) == len(second) == 13
     np.testing.assert_array_equal(first.order, second.order)
     np.testing.assert_array_equal(first.edge, second.edge)
     np.testing.assert_array_equal(first.distance_m, second.distance_m)
     for name in ("points", "faces", "cosines"):
         for ours, theirs in zip(getattr(first, name), getattr(second, name), strict=True):
             np.testing.assert_array_equal(ours, theirs, err_msg=name)
-    np.testing.assert_allclose(first.spectrum, second.spectrum, rtol=0.0, atol=1e-15)
-    if where != "garden":
-        np.testing.assert_array_equal(first.spectrum, second.spectrum)
-    coherent = first.spectrum.shape[1]
+    coherent = 0
+    if first.spectrum is not None:
+        np.testing.assert_allclose(first.spectrum, second.spectrum, rtol=0.0, atol=1e-15)
+        if where != "garden":
+            np.testing.assert_array_equal(first.spectrum, second.spectrum)
+        coherent = first.spectrum.shape[1]
     np.testing.assert_array_equal(first.energy[:, :coherent], second.energy[:, :coherent])
-    np.testing.assert_allclose(first.energy, second.energy, rtol=1e-5, atol=0.0)
+    np.testing.assert_allclose(first.energy, second.energy, rtol=1e-12, atol=0.0)
+
+
+def _floor_captured(run) -> dict:
+    """What the early stage ``run()`` gives (``paths``, one source and one listener) has:
+    the keyword arguments simulate gives EdgeDiffraction.apply (``given``), the paths it
+    returns (``out``, with their ``energy`` as they come out of it) and those it returns
+    with the floor (``floored``, from the same inputs); its ``unfloored``
+    (EdgeDiffraction.unfloored as it returns); the ``floor`` EdgeFade.join takes and
+    how many paths the fade gives it (``count``); and how many pieces have no row (-1)
+    at each Clusters.resolve (``rowless``)."""
+    got: dict = {"rowless": []}
+    apply, join, resolve = EdgeDiffraction.apply, EdgeFade.join, Clusters.resolve
+
+    def keep_apply(self, listener, paths, max_delay_s, **kwargs):
+        got["floored"] = apply(self, listener, paths, max_delay_s)
+        got["out"] = apply(self, listener, paths, max_delay_s, **kwargs)
+        got.update(given=kwargs, energy=got["out"].energy.copy(), unfloored=self.unfloored)
+        return got["out"]
+
+    def keep_join(self, paths, terms):
+        got.update(floor=terms["floor"], count=terms["count"])
+        return join(self, paths, terms)
+
+    def keep_resolve(self, count):
+        rows = [part["rows"] for part in self._parts] + [rows for rows, _ in self._alone]
+        got["rowless"].append(int(sum(np.sum(r < 0) for r in rows)))
+        return resolve(self, count)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(EdgeDiffraction, "apply", keep_apply)
+        patch.setattr(EdgeFade, "join", keep_join)
+        patch.setattr(Clusters, "resolve", keep_resolve)
+        got["paths"] = run()
+    return got
+
+
+def test_with_edge_paths_the_floor_waits_for_the_fade_s_pieces(tmp_path: Path) -> None:
+    """The w scene with the screen's top at 0.62 m (second_order, every band in energy),
+    with the switch on (EarlyStage._edge_paths): the edge diffraction keeps its paths
+    over edges that carry less than the floor, with their pieces, until the fade's
+    pieces have joined their waves (EdgeDiffraction.apply without the floor), and the
+    fade's join leaves out those that still do (EdgeFade.join). No piece is without its
+    path when the waves give the paths their energy. The path over the screen's top
+    and then back over the roof's edge at x = 0 (D(E, E0), 45 m) carries less than the
+    floor before the fade's pieces join, and more after: it stays. The paths some 600 m
+    long over the far ends of the edges carry less after too: they go."""
+    got = _floor_captured(lambda: _w_paths(tmp_path, 0.62, "second_order", None)[0])
+    out, paths, floor = got["out"], got["paths"], got["floor"]
+    assert got["given"] == {"floored": False}
+    assert got["rowless"] and not any(got["rowless"])
+    owner, rows = got["unfloored"]
+    assert owner is out
+    np.testing.assert_array_equal(rows, np.flatnonzero(out.edge >= 0))
+    below = rows[got["energy"][rows].max(axis=1) < floor]
+    names = [_w_name(points, 0.62) for points in paths.points]
+    near = below[out.distance_m[below] < 100.0]
+    assert "EE0<S" in names and "EE0<S" in [_w_name(out.points[r], 0.62) for r in near]
+    assert paths.energy[names.index("EE0<S")].max() > floor
+    over = paths.edge >= 0
+    assert (paths.energy[over].max(axis=1) >= floor).all()
+    long = below[out.distance_m[below] > 600.0]
+    assert len(long) >= 10
+    final = {tuple(np.ravel(points)) for points in paths.points}
+    assert not {tuple(np.ravel(out.points[r])) for r in long} & final
+
+
+def test_with_edge_paths_the_join_floors_the_edge_diffraction_s_paths_where_the_fade_has_none(
+    tmp_path: Path,
+) -> None:
+    """A thin screen alone with its top at 0.62 m (the w scene without the roof; every
+    band in energy), with the switch on (EarlyStage._edge_paths): in second_order the
+    fade has no paths of its own, and its join still leaves out the edge diffraction's
+    paths over edges that carry less than the floor (those over the screen's far ends),
+    so that first_order, where the fade gives the paths over two edges, ends with the
+    same paths: the direct sound, there over the top, and the path over the top."""
+
+    def run(mode: str):
+        early = {"diffraction": mode, "method": "image_sources", "coherent_max_band_hz": None}
+        quads = edge_diffraction.screen_quads(10.0, 0.62)
+        name = f"screen_{mode}"
+        room = edge_diffraction._room(tmp_path, name, quads, SOURCE, LISTENER, {"early": early})
+        room.scene.simulation.early._edge_paths = True
+        return early_paths(room, threads=1)
+
+    got = _floor_captured(lambda: run("second_order"))
+    out, paths, floor = got["out"], got["paths"], got["floor"]
+    assert got["count"] == 0
+    rows = got["unfloored"][1]
+    low = rows[~(out.energy[rows].max(axis=1) >= floor)]
+    assert len(low) >= 3
+    keep = np.setdiff1d(np.arange(len(out)), low)
+    np.testing.assert_array_equal(paths.distance_m, out.distance_m[keep])
+    np.testing.assert_array_equal(paths.energy, out.energy[keep])
+    assert [_w_name(points, 0.62) for points in paths.points] == ["S", "E<S"]
+    first = run("first_order")
+    np.testing.assert_array_equal(first.distance_m, paths.distance_m)
+    np.testing.assert_allclose(first.energy, paths.energy, rtol=1e-12, atol=0.0)
+
+
+@pytest.mark.parametrize("where", ["pressure", "energy", "garden"])
+def test_without_the_floor_the_edge_diffraction_returns_its_paths_below_it_too(
+    tmp_path: Path, where: str
+) -> None:
+    """The w scene with the screen's top at 0.62 m (second_order, pressure up to 500 Hz,
+    or every band in energy) and the street example's garden (the car at x = -41.61 m,
+    second_order, every band in pressure), with the switch on (EarlyStage._edge_paths):
+    EdgeDiffraction.apply without the floor returns what it returns with it and, where
+    some bands add in energy, its paths over edges that carry less than the floor, in
+    their places by arrival (EdgeDiffraction.unfloored names its paths over edges); with
+    every band in pressure their energy is all they will have, and it leaves them out as
+    with the floor."""
+
+    def run():
+        if where == "garden":
+            room = Room.from_scene(_garden_scene("second_order"))
+            room.scene.simulation.early._edge_paths = True
+            return early_paths(room, threads=1)
+        return _w_paths(tmp_path, 0.62, "second_order", 500 if where == "pressure" else None)[0]
+
+    got = _floor_captured(run)
+    out, floored = got["out"], got["floored"]
+    assert got["given"] == {"floored": False}
+    if where == "garden":
+        assert got["unfloored"] is None
+        keep = np.arange(len(out))
+    else:
+        rows = got["unfloored"][1]
+        low = rows[~(got["energy"][rows].max(axis=1) >= got["floor"])]
+        assert len(low) >= 10
+        keep = np.setdiff1d(np.arange(len(out)), low)
+    assert len(keep) == len(floored)
+    for name in ("order", "delay_s", "distance_m", "direction", "energy", "edge", "spectrum"):
+        ours, theirs = getattr(out, name), getattr(floored, name)
+        if theirs is None:
+            assert ours is None
+        else:
+            np.testing.assert_array_equal(ours[keep], theirs, err_msg=name)
+    for name in ("points", "faces", "cosines"):
+        ours, theirs = getattr(out, name), getattr(floored, name)
+        assert len(ours) == len(out) or not ours
+        for i, value in zip(keep if ours else [], theirs, strict=True):
+            np.testing.assert_array_equal(ours[i], value, err_msg=name)
 
 
 def test_with_edge_paths_a_path_over_one_edge_of_the_fade_carries_the_terms_that_count(

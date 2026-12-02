@@ -374,10 +374,12 @@ class _Diffraction:
     ) -> early_stage.EarlyReflections:
         # The terms at the edges of every specular path, from the specular paths, less
         # the edge diffraction's own paths over the edges; with edge_paths, the paths over
-        # edges the edge diffraction leaves to the fade, which takes none of its paths.
+        # edges the edge diffraction leaves to the fade, which takes none of its paths,
+        # and the floor of the paths over edges once the fade's pieces are in.
         specular = paths
         if self.at_edges is not None:
-            paths = self.at_edges.apply(listener, paths, max_delay_s)
+            joined = self.fade is not None and self.fade.edge_paths
+            paths = self.at_edges.apply(listener, paths, max_delay_s, floored=not joined)
         terms = None
         if self.fade is not None:
             bent = None if self.fade.edge_paths else paths
