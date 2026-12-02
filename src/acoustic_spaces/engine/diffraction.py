@@ -2474,7 +2474,14 @@ class EdgeDiffraction:
         e1, e2 = pairs[:, 0], pairs[:, 1]
         d1, d2 = edges.direction[e1], edges.direction[e2]
         t1, t2, ok = _shortest(
-            edges.start[e1], d1, edges.start[e2], d2, self.source, listener, tolerance=tolerance
+            edges.start[e1],
+            d1,
+            edges.start[e2],
+            d2,
+            self.source,
+            listener,
+            tolerance=tolerance,
+            lengths=(edges.length[e1], edges.length[e2]),
         )
         # A path that touches the line of an edge within the tolerance of an end touches
         # the end, as a path over one edge does (_combos).
@@ -3343,7 +3350,9 @@ def _phase_curvature(n, phi, phi_source, kl, reflection, angle) -> np.ndarray:
     return np.nan_to_num(bend, nan=0.0, posinf=0.0, neginf=0.0)
 
 
-def _shortest(a, d1, b, d2, source, listener, iterations: int = 50, tolerance: float = 0.0):
+def _shortest(
+    a, d1, b, d2, source, listener, iterations: int = 50, tolerance: float = 0.0, lengths=None
+):
     """Where along the lines a + t1 d1 and b + t2 d2 the shortest path from ``source``
     over the first line and the second to ``listener`` touches them, and whether that
     was found: the length is convex in (t1, t2), and Newton's method with a step halved
@@ -3354,10 +3363,14 @@ def _shortest(a, d1, b, d2, source, listener, iterations: int = 50, tolerance: f
     last being the one before which every row's slopes were below 1e-12. A step that
     makes the path longer is halved until it does not, at most 30 times; the halvings
     are tried all at once. A row that a step leaves where it was, bit for bit, takes no
-    more steps (each would leave it there). The rows whose shortest path runs through the
-    point where the lines meet (:func:`_at_meeting`, within ``tolerance``) are not solved
-    for: they keep their starting points and are not found, and while there are any,
-    every step is taken (their slopes would never fall below 1e-12)."""
+    more steps (each would leave it there). The rows whose shortest path runs through, or
+    within ``tolerance`` of, the point where the lines meet, such that the caller turns
+    it down found or not (:func:`_at_meeting`; ``lengths``, the lines' ends, as there),
+    are not solved for: they keep their starting points and are not found, and while
+    there are any, every step is taken, as when they are solved for: their slopes do not
+    fall below 1e-12 there (at a kink they cannot; with a leg between the lines no
+    longer than ``tolerance``, its rounding keeps them above, unless the lines' points
+    are within about 1e4 ``tolerance`` of the origin)."""
     shape = np.broadcast(a, d1, b, d2, source, listener).shape
     a, d1, b, d2, source, listener = (
         np.ascontiguousarray(np.broadcast_to(value, shape), dtype=float)
@@ -3376,7 +3389,7 @@ def _shortest(a, d1, b, d2, source, listener, iterations: int = 50, tolerance: f
     t1 = np.einsum("ij,ij->i", middle - a, d1)
     t2 = np.einsum("ij,ij->i", middle - b, d2)
     cross = np.einsum("ij,ij->i", d1, d2)
-    left_out = _at_meeting(a, d1, b, d2, source, listener, tolerance)
+    left_out = _at_meeting(a, d1, b, d2, source, listener, tolerance, lengths)
     slopes = np.full(len(t1), np.inf)
     halvings = np.ldexp(1.0, -np.arange(1, 30))
     moving = np.flatnonzero(~left_out)
@@ -3431,12 +3444,12 @@ def _shortest(a, d1, b, d2, source, listener, iterations: int = 50, tolerance: f
     return t1, t2, found
 
 
-def _at_meeting(a, d1, b, d2, source, listener, tolerance: float) -> np.ndarray:
+def _at_meeting(a, d1, b, d2, source, listener, tolerance: float, lengths=None) -> np.ndarray:
     """Whether the shortest path from ``source`` over the lines a + t1 d1 and b + t2 d2
-    (d1 and d2 of unit length) to ``listener`` runs through the point where they meet
-    (where they pass within ``tolerance`` of each other), with no length between them:
-    its length has a kink there, and Newton's method (:func:`_shortest`) does not find
-    it and never gets its slopes below 1e-12.
+    (d1 and d2 of unit length) to ``listener`` runs through, or within ``tolerance`` of,
+    the point where they meet, such that EdgeDiffraction._double turns it down
+    whether it is found or not. ``lengths`` (two arrays, or None for lines without
+    ends) are where the lines end: at t = 0 and t = length.
 
     Where the lines meet, at X, a step dt1 along the first line and dt2 along the second
     changes the length by g1 dt1 + g2 dt2 + |dt2 d2 - dt1 d1|: the legs to ``source``
@@ -3444,17 +3457,34 @@ def _at_meeting(a, d1, b, d2, source, listener, tolerance: float) -> np.ndarray:
     g2 = -d2.(listener - X) / |listener - X|, and the leg between by the last. With
     c = alpha d1 + beta d2 such that c.d1 = g1 and c.d2 = -g2, the first two are
     c.(dt1 d1 - dt2 d2): where c is shorter than 1 every step makes the path longer, and
-    the length is least at X. It is taken to be where c is shorter than 1 by 1e-6 (for
-    the rounding of X) and g1 and g2 are not both below 1e-9: at X itself, with no leg
-    between, they are the slopes Newton's method takes, and it could stop there."""
+    the length is least at X. It has a kink there, which Newton's method
+    (:func:`_shortest`) does not find, and its slopes never get below 1e-12. Where the
+    lines pass a distance ``delta`` apart, the length is least where the leg between
+    them is delta / sqrt(1 - |c|^2) long (to first order in delta; the legs to
+    ``source`` and ``listener`` curving make it shorter), and it is found there. Where
+    that is no longer than ``tolerance`` the path is turned down: its leg between the
+    lines, and each line's distance from the other's point, are no longer than
+    ``tolerance``. Unless both its points are moved to an end of their line (within
+    ``tolerance`` of it, as _double does): Newton's point on each line is within
+    ``tolerance`` / sin of X along it (sin of the angle between the lines), so an end
+    within ``tolerance`` (1 + 1 / sin) of X is one it may be moved to, and the path
+    between two such ends is turned down where they are within ``tolerance`` of each
+    other or one is within ``tolerance`` of the other's line.
+
+    A row is taken to be such where: the lines pass within ``tolerance``
+    sqrt(1 - |c|^2) of each other; c is shorter than 1 by 1e-6 (for the rounding of
+    X); g1 and g2 are not both below 1e-9 (at X itself, with no leg between, they are
+    the slopes Newton's method takes, and it could stop there); ``source`` and
+    ``listener`` are farther than ``tolerance`` from X; and the path between every two
+    ends that Newton's points may be moved to is turned down."""
     cross = np.einsum("ij,ij->i", d1, d2)
     apart = a - b
     along1, along2 = np.einsum("ij,ij->i", d1, apart), np.einsum("ij,ij->i", d2, apart)
     square = 1.0 - cross**2
     crossing = square > 1e-12
     square = np.where(crossing, square, 1.0)
-    p1 = a + ((cross * along2 - along1) / square)[:, None] * d1
-    p2 = b + ((along2 - cross * along1) / square)[:, None] * d2
+    at1, at2 = (cross * along2 - along1) / square, (along2 - cross * along1) / square
+    p1, p2 = a + at1[:, None] * d1, b + at2[:, None] * d2
     meet = 0.5 * (p1 + p2)
     out, back = meet - source, listener - meet
     out_length, back_length = np.linalg.norm(out, axis=1), np.linalg.norm(back, axis=1)
@@ -3462,15 +3492,35 @@ def _at_meeting(a, d1, b, d2, source, listener, tolerance: float) -> np.ndarray:
     g2 = -np.einsum("ij,ij->i", d2, back) / np.maximum(back_length, 1e-300)
     alpha = (g1 + cross * g2) / square
     beta = -(g2 + cross * g1) / square
-    c = alpha[:, None] * d1 + beta[:, None] * d2
-    return (
+    c = np.linalg.norm(alpha[:, None] * d1 + beta[:, None] * d2, axis=1)
+    left_out = (
         crossing
-        & (np.linalg.norm(p1 - p2, axis=1) <= tolerance)
+        & (np.linalg.norm(p1 - p2, axis=1) <= tolerance * np.sqrt(np.maximum(1.0 - c**2, 0.0)))
         & (out_length > tolerance)
         & (back_length > tolerance)
-        & (np.linalg.norm(c, axis=1) < 1.0 - 1e-6)
+        & (c < 1.0 - 1e-6)
         & (np.maximum(np.abs(g1), np.abs(g2)) >= 1e-9)
     )
+    if lengths is None:
+        return left_out
+    reach = tolerance * (1.0 + 1.0 / np.sqrt(square))
+
+    def distance(points, start, direction):
+        v = points - start
+        return np.linalg.norm(v - np.einsum("ij,ij->i", v, direction)[:, None] * direction, axis=1)
+
+    length1, length2 = (np.broadcast_to(length, at1.shape) for length in lengths)
+    for end1 in (np.zeros_like(at1), length1):
+        for end2 in (np.zeros_like(at2), length2):
+            moved = (np.abs(at1 - end1) <= reach) & (np.abs(at2 - end2) <= reach)
+            q1, q2 = a + end1[:, None] * d1, b + end2[:, None] * d2
+            turned_down = (
+                (np.linalg.norm(q2 - q1, axis=1) <= tolerance)
+                | (distance(q2, a, d1) <= tolerance)
+                | (distance(q1, b, d2) <= tolerance)
+            )
+            left_out &= ~moved | turned_down
+    return left_out
 
 
 def ray_offset(size: float) -> float:

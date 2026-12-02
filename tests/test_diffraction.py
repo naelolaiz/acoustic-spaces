@@ -2815,6 +2815,59 @@ def test_paths_through_the_point_where_two_lines_meet_are_not_solved_for() -> No
     assert ok.tolist() == [False, False, True, False, False, True, True]
 
 
+def test_lines_within_the_tolerance_are_left_out_only_where_the_path_is_turned_down() -> None:
+    """Two lines that cross square to each other in plan (along y at height 0, along x at
+    height delta), the source and the listener below them in opposite quarters, as two
+    thin screens crossing like a plus sign. Newton's method finds the shortest path over
+    both near where they cross, with a leg between them of about delta / sqrt(1 - |c|^2)
+    (_at_meeting's c, here 0.986 long): 0.9 x the tolerance apart that leg is 5.4 x the
+    tolerance, and the path is kept, so _shortest solves for it, as Newton's method taken
+    plainly does. 0.1 x the tolerance apart it is 0.6 x the tolerance and is turned down:
+    that row is left out. So is it where the lines end 0.5 and 1 x the tolerance from the
+    crossing: the caller moves both of the path's points to those ends, 1.12 x the
+    tolerance apart, but the end of the first line is within the tolerance of the second
+    line. Not where they end 1 x the tolerance from it with the first on the other side:
+    the ends are 1.42 x the tolerance apart and each farther than the tolerance from the
+    other's line, and the path between them is kept."""
+    from acoustic_spaces.engine.diffraction import _at_meeting, _shortest
+
+    tolerance = 1e-7
+    rows = []
+    for delta, e1, e2 in ((0.9, -5e7, -5e7), (0.1, -5e7, -5e7), (0.1, 0.5, 1.0), (0.1, -1.0, 1.0)):
+        rows.append(
+            [
+                (0, e1 * tolerance, 0),
+                (0, 1, 0),
+                (e2 * tolerance, 0, delta * tolerance),
+                (1, 0, 0),
+                (-1, -0.8, -0.1),
+                (1.2, 1.0, -0.15),
+            ]
+        )
+    lines = [np.array([row[i] for row in rows], float) for i in range(6)]
+    lengths = np.full(4, 10.0), np.full(4, 10.0)
+    left_out = _at_meeting(*lines, tolerance, lengths)
+    assert left_out.tolist() == [False, True, True, False]
+    assert _at_meeting(*lines, tolerance).tolist() == [False, True, True, True]
+    t1, t2, ok = _shortest(*lines, tolerance=tolerance, lengths=lengths)
+    plain1, plain2, plain_ok, _ = _newton_in_turn(*lines)
+    np.testing.assert_array_equal(t1[~left_out], plain1[~left_out])
+    np.testing.assert_array_equal(t2[~left_out], plain2[~left_out])
+    assert ok.tolist() == [True, False, False, True] and plain_ok.all()
+    # The caller's tests: a point within the tolerance of an end is moved to it; the leg
+    # between, and each line's distance from the other's point, are longer than the
+    # tolerance.
+    kept = []
+    for row, s1, s2 in zip(rows, plain1, plain2, strict=True):
+        a, d1, b, d2 = (np.array(x, float) for x in row[:4])
+        p1 = a + (0.0 if abs(s1) <= tolerance else s1) * d1
+        p2 = b + (0.0 if abs(s2) <= tolerance else s2) * d2
+        rho_21 = np.linalg.norm(np.cross(p2 - a, d1))
+        rho_12 = np.linalg.norm(np.cross(p1 - b, d2))
+        kept.append(min(np.linalg.norm(p2 - p1), rho_21, rho_12) > tolerance)
+    assert kept == [True, False, False, True]
+
+
 # -- the ends of edges ----------------------------------------------------------------
 
 
