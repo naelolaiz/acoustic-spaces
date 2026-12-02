@@ -1673,8 +1673,10 @@ def test_with_edge_paths_the_level_past_the_end_of_a_screen_in_a_row_steps_littl
     Known issues of the edge fade, Corners of edges). BTM (the direct sound, the three
     edges and the paths over the first top and then the second's top or its upright end
     and back, each edge over its own extent: validation/edge_diffraction.py's btm_first
-    and btm_second) is within 0.61 dB on either side, where with the switch off the level
-    is 1.4 to 2.7 dB off it."""
+    and btm_second) is within 0.32 dB on either side up to 500 Hz and 0.46 dB above,
+    where with the switch off the level is 1.4 to 2.7 dB off it. With paths over the
+    first top and then the upright end past that end's top as well, it was 0.59 to
+    0.61 dB off at 63 Hz."""
     quads = edge_diffraction.screen_quads(0.0) + _screen_from(10.0, 0.0)
     ends = np.array([[-10.0, 0.0, 0.1], [15.0, 0.0, 0.1]])
 
@@ -1690,10 +1692,72 @@ def test_with_edge_paths_the_level_past_the_end_of_a_screen_in_a_row_steps_littl
     btm_outside = [-5.885, -6.487, -6.646, -6.727, -6.580, -6.358, -5.617, -4.735]
     btm_inside = [-5.862, -6.465, -6.624, -6.710, -6.568, -6.356, -5.624, -4.753]
     np.testing.assert_allclose(inside - outside, np.subtract(btm_inside, btm_outside), atol=0.05)
-    np.testing.assert_allclose(outside, btm_outside, atol=0.65)
-    np.testing.assert_allclose(inside, btm_inside, atol=0.65)
+    for level_, btm in ((outside, btm_outside), (inside, btm_inside)):
+        np.testing.assert_allclose(level_[:4], btm[:4], atol=0.35)
+        np.testing.assert_allclose(level_, btm, atol=0.5)
     step = level(1e-3, False) - level(-1e-3, False)
     assert step[:5].min() > 3.0, step
+
+
+def _upright_edge(edges, x: float, y: float) -> int:
+    """The edge along z at ``x`` and ``y``."""
+    up = np.abs(edges.direction[:, 2]) > 0.999
+    (index,) = np.flatnonzero(
+        up & np.isclose(edges.start[:, 0], x) & np.isclose(edges.start[:, 1], y)
+    )
+    return int(index)
+
+
+def test_with_edge_paths_a_path_over_two_edges_goes_on_past_a_top_s_end_not_past_the_upright_s(
+    tmp_path: Path,
+) -> None:
+    """The screens of the tests above, the source and the listener a centimetre past the
+    second screen's end and a centimetre above the line of the tops (second_order). The
+    second screen's top and its upright end meet at a corner. With the switch on
+    (EarlyStage._edge_paths) the path over the first top and then the second's goes on
+    past the second top's end, but the path over the first top and then the upright end
+    does not go on past the end's top, the end of the edge that rises more from the
+    corner (EdgeDiffraction.two_past): on that end itself no path over two edges is
+    there. The edge fade has the same paths over two edges."""
+    quads = edge_diffraction.screen_quads(0.0) + _screen_from(10.0, 0.0)
+    room = _rigid_room(tmp_path, "corner", quads, (-10.0, -0.01, 0.01), (15.0, -0.01, 0.01))
+    room.scene.simulation.early._edge_paths = True
+    got = _pairs_captured(room)
+    edges = got["fade"].edges
+    first, second = _edge(edges, 0.0, 0.0), _edge(edges, 10.0, 0.0)
+    upright = _upright_edge(edges, 10.0, 0.0)
+    assert got["fade"].d.two_fade[upright].any()
+    pairs = _counted_alike(got)
+    assert (first, second) in pairs
+    chains = got["doubles"]["chains"]
+    there = chains["exists"] & chains["kept"]
+    fade_pairs = {tuple(pair) for pair in chains["edges"][there].tolist()}
+    assert (first, second) in fade_pairs
+    assert (first, upright) not in pairs | fade_pairs
+    assert (upright, first) not in pairs | fade_pairs
+
+
+def test_with_edge_paths_a_roof_and_then_a_screen_level_with_it_are_alike_both_ways_round(
+    tmp_path: Path,
+) -> None:
+    """A roof from x = 0 to 5 m, a screen at x = 7 m level with it that ends half a metre
+    beside the way and a roof from 9 to 19 m, the source and the listener a millimetre
+    above their plane (second_order, pressure up to 500 Hz). With the switch on
+    (EarlyStage._edge_paths) the level is the same both ways round, to 0.001 dB up to
+    500 Hz: the paths over a top and then the screen's upright end past the end's top,
+    which went on past it there, were 0.02 dB from it."""
+    extent = edge_diffraction.EXTENT
+    screen = [[(7.0, 0.0, -extent), (7.0, extent, -extent), (7.0, extent, 0.0), (7.0, 0.0, 0.0)]]
+    far = [[(x + 9.0, y, z) for x, y, z in quad] for quad in edge_diffraction.barrier_quads(10.0)]
+    quads = edge_diffraction.barrier_quads(5.0) + screen + far
+    source, listener = (-10.0, 0.5, 1e-3), (25.0, 0.5, 1e-3)
+    simulation = {"early": {"diffraction": "second_order", "coherent_max_band_hz": 500}}
+    levels = []
+    for way, (a, b) in enumerate(((source, listener), (listener, source))):
+        room = edge_diffraction._room(tmp_path, f"roof_{way}", quads, a, b, simulation)
+        room.scene.simulation.early._edge_paths = True
+        levels.append(edge_diffraction.whole_early_stage(room))
+    np.testing.assert_allclose(levels[1][:4], levels[0][:4], atol=1e-3)
 
 
 def _ledger(d: EdgeDiffraction, name: str) -> dict:

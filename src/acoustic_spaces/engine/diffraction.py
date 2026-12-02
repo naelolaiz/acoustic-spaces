@@ -1405,8 +1405,9 @@ class EdgeDiffraction:
     besides, however the air bends the sound (:meth:`_followed`). With ``edge_paths`` the
     paths over edges count by their own boundaries, each in its own geometry (a switch
     while they are built): so far, the paths over two edges in turn fade out past the
-    ends of their edges where those fade, as the paths over one edge do
-    (:meth:`_pair_geometry`, :meth:`_pair_waves`), and their geometric waves continue
+    ends of their edges where those fade, as the paths over one edge do, except past
+    the end of the edge that rises more at a corner (:attr:`two_past`,
+    :meth:`_pair_geometry`, :meth:`_pair_waves`), and their geometric waves continue
     the paths over one edge past the ends of theirs too (:meth:`_alone`); and a wave's
     term counts on both sides of its boundary where the path without the edge is one
     the early stage would follow, on neither where it is not (:meth:`_count`), which the
@@ -1482,9 +1483,17 @@ class EdgeDiffraction:
             self.edges.fade, self.edges.corner, self.edges.closed = end_fades(model, self.edges)
         self.fades, self.closed = self.edges.fade, self.edges.closed
         #: (E, 2) the ends that fade where paths over two edges count by half on the end
-        #: itself, and with edge_paths fade out past it (thin_ends): a thin screen's, not
+        #: itself, and with edge_paths fade out near it (thin_ends): a thin screen's, not
         #: a solid's.
         self.two_fade = (self.fades > 0.0) & thin_ends(model, self.edges)
+        #: (E, 2) those of them past which, with edge_paths, paths over two edges go on
+        #: and fade out (_pair_geometry): not an end at a corner where the edge rises more
+        #: than the edge it meets there (a screen's upright end edge at its top, not the
+        #: top), past which no such path is, as on that end itself (_pair_waves).
+        other = self.edges.corner
+        rise = np.abs(self.edges.direction[:, 2])
+        rise_other = np.where(other >= 0, rise[np.maximum(other, 0)], 0.0)
+        self.two_past = self.two_fade & ~((other >= 0) & (rise[:, None] > rise_other + _LEVEL))
         self.corner_off = corners(self.edges)[1]
         #: The corners of solids the edges fade at (vertices): (E, 2) each end's vertex
         #: or -1, its edges, their ends, and the ray start off it.
@@ -3572,11 +3581,11 @@ class EdgeDiffraction:
         point round the first (``rho_21``,
         ``phi_21``) and the first's round the second (``rho_12``, ``phi_12``), and ``ok``,
         whether each path is there by ``max_delay_s``: on each edge (with ``edge_paths``,
-        or on its line past an end where paths over two edges fade, within the reach of
-        that fade, ``reach1`` and ``reach2``, given only then), each edge in the open side
-        of the other, not along a screen's plane on to an edge whose faces are not in it,
-        and unobstructed. Without ``planes``, None where no path is left before a test of
-        its legs.
+        or on its line past an end where paths over two edges go on, ``two_past``, within
+        the reach of their fade, ``reach1`` and ``reach2``, given only then), each edge in
+        the open side of the other, not along a screen's plane on to an edge whose faces
+        are not in it, and unobstructed. Without ``planes``, None where no path is left
+        before a test of its legs.
 
         ``planes`` (C, 3, m), or None for none, are the planes each path reflects off
         before the first edge, between the edges and after the second, each run in the
@@ -3658,8 +3667,8 @@ class EdgeDiffraction:
         ok &= in_21 & (rho_21 > tolerance) & in_12 & (rho_12 > tolerance)
         if self.edge_paths:
             # The path touches each edge, or its line past an end where paths over two
-            # edges fade (two_fade) within the reach of that fade (_fade_reach), as a path
-            # over one edge does (_reach); its share of the path fades out there
+            # edges go on (two_past) within the reach of their fade (_fade_reach), as a
+            # path over one edge does (_reach); its share of the path fades out there
             # (_pair_waves). The reach at each edge is that of the path over the edge
             # alone that the path over both continues where the other edge's wave is on
             # its boundary: from the source side to the second edge's point, or from the
@@ -3670,7 +3679,7 @@ class EdgeDiffraction:
             reach1 = _fade_reach(r0, r1 + r2, sin1, self.k_min)
             reach2 = _fade_reach(r0 + r1, r2, sin2, self.k_min)
             for t, e, reach in ((t1, e1, reach1), (t2, e2, reach2)):
-                length, fades = edges.length[e], self.two_fade[e]
+                length, fades = edges.length[e], self.two_past[e]
                 ok &= (
                     ((t >= 0.0) & (t <= length))
                     | (fades[:, 0] & (t < 0.0) & (t >= -reach))
