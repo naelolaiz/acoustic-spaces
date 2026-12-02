@@ -1858,11 +1858,13 @@ class EdgeDiffraction:
         them) is left as it is: something else hides its path, whose edges stand for
         the wave. Edges that meet where the way passes (a corner) are one place, and a
         way with one place only is left as it is too: there the edges' terms on the
-        dark side add up to the wave less their lit terms. So is a reflected way with
-        the reflection between two of its edges (a wall beside two screens): the terms
-        that make reflections fade at edges take the product of the two edges' terms
-        on the dark side there, the level just below the line
-        (:mod:`~acoustic_spaces.engine.edge_fade`).
+        dark side add up to the wave less their lit terms. Without edge_paths, so is a
+        reflected way with the reflection between two of its edges (a wall beside two
+        screens): the terms that make reflections fade at edges take the product of
+        the two edges' terms on the dark side there, the level just below the line
+        (:mod:`~acoustic_spaces.engine.edge_fade`). With edge_paths those terms are
+        paths over edges in their own geometry, with no such products, and that way is
+        one like the others: one of its rows carries the wave.
 
         The places of a way are those of all the edges it passes, also of the paths
         left out as behind a face the way runs along (``left_out``): with the source and
@@ -1910,10 +1912,12 @@ class EdgeDiffraction:
         several = np.zeros(int(groups.max()) + 1, dtype=bool)
         several[group[apart & ~past[lead] & ~left[lead]]] = True
         several &= np.bincount(group[~left], minlength=len(several)) >= 2
-        # Not with a reflection between two of the way's edges (the paths over them
-        # reflect on different sides of their edges).
-        kind = rows_of["kind"][rows]
-        several[group[kind != kind[lead]]] = False
+        if not self.edge_paths:
+            # Not with a reflection between two of the way's edges (the paths over them
+            # reflect on different sides of their edges): the edge fade's products of
+            # their terms take that way.
+            kind = rows_of["kind"][rows]
+            several[group[kind != kind[lead]]] = False
         clear = several[group] & ~left
         return np.sort(rows[clear & ~first]), np.sort(rows[clear & first]), np.sort(rows[clear])
 

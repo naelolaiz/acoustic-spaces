@@ -15,8 +15,9 @@ reaches both modules from the settings, with the early stage's max_order; with i
 paths over two edges fade out past the ends of their edges and count alike in both
 modules, the waves of the paths over edges count where their paths without the edge
 are ones the early stage would follow (by its orders, outdoors with the ground's
-bounces free, and in wind as in still air), on both sides of their boundaries, and the
-level past the end of a screen in a row steps little. With it the fade gives the paths
+bounces free, and in wind as in still air), on both sides of their boundaries, the
+level past the end of a screen in a row steps little, and a way over edges in a row
+with a reflection between them is one as the others. With it the fade gives the paths
 over edges the edge diffraction leaves to it as paths of their own: in the w scene each
 path is there once and is BTM's, whichever module evaluates it, and the level steps
 little where a leg meets the screen's top, and where a path off a wall and over a top
@@ -3613,3 +3614,54 @@ def test_with_edge_paths_a_path_s_spectrum_is_the_same_however_many_are_taken_wi
     for i in range(len(pressure)):
         alone = d._spectrum(pressure[i : i + 1], distance[i : i + 1])
         np.testing.assert_array_equal(alone[0], together[i], err_msg=str(i))
+
+
+def _wall_beside_two_screens(folder: Path, up: float) -> dict:
+    """Two thin rigid screens across the way at x = 0 and 10 m, their tops at z = 0, both
+    ending at a wall 2 m beside the way (along y = 2 m from x = -50 to 50 m, 20 m high),
+    the source at (-10, 0, ``up``) and the listener at (15, 0, ``up``) (second_order,
+    pressure up to 500 Hz), with the switch on (EarlyStage._edge_paths): the level (dB re
+    the direct sound in free field, without the air) of the rows as long as the direct way,
+    of those as long as the way reflected off the wall, and of all of them."""
+    far = edge_diffraction.EXTENT
+    quads = [[(x, -far, -far), (x, 2.0, -far), (x, 2.0, 0.0), (x, -far, 0.0)] for x in (0.0, 10.0)]
+    quads.append([(-50.0, 2.0, -far), (50.0, 2.0, -far), (50.0, 2.0, 20.0), (-50.0, 2.0, 20.0)])
+    simulation = {"early": {"diffraction": "second_order", "coherent_max_band_hz": 500}}
+    room = edge_diffraction._room(
+        folder, "beside", quads, (-10.0, 0.0, up), (15.0, 0.0, up), simulation
+    )
+    room.scene.simulation.early._edge_paths = True
+    paths = early_paths(room)
+    free = np.exp(room.air_attenuation() * 25.0) * 4.0 * np.pi * 25.0**2
+    levels = {"all": 10.0 * np.log10(total_energy(paths) * free)}
+    for name, length in (("direct", 25.0), ("wall", float(np.hypot(25.0, 4.0)))):
+        rows = np.abs(paths.distance_m - length) < 1e-4
+        levels[name] = 10.0 * np.log10(total_energy(paths[rows]) * free)
+    return levels
+
+
+def test_with_edge_paths_a_way_in_a_row_reflected_between_its_edges_is_one_as_the_others(
+    tmp_path: Path,
+) -> None:
+    """Two screens in a row that end at a wall beside the way, the source and the listener
+    exactly level with the tops (_wall_beside_two_screens). The way reflected off the wall
+    passes over both tops with the wall between them: its path over the first top
+    reflects after the top, the one over the second before it. Without the switch the
+    edge fade's products of the two tops' terms take that way (EdgeDiffraction._in_line).
+    With it (EarlyStage._edge_paths) the fade has no such products, and the way is one
+    like the direct way, one of its rows carrying the wave: its rows add up to what they
+    do a millimetre above the tops within 0.05 dB in every band, as the direct way's do
+    (taken as two ways, each with the reflection, they were 12.4 to 14.0 dB above that).
+    The whole level is within 0.2 dB of the one a millimetre above (it was 7.6 to 13.3
+    dB above it). Of that, 0.16 dB at 500 Hz comes from the path over the second top and
+    back over the first, and its copy off the wall: exactly level with the tops the path
+    lies on a reflection boundary at each top, where the hand-off of curvature between
+    its edges (EdgeDiffraction._pair_waves) takes it as on the first edge's boundary
+    only, the second edge taking all of the first's curvature and the first none of the
+    second's. Just above the tops each takes its share (the second 0.56 of the first's),
+    and the path is 0.29 dB lower; without the switch it is the same."""
+    level = _wall_beside_two_screens(tmp_path, 0.0)
+    above = _wall_beside_two_screens(tmp_path, 1e-3)
+    for name in ("direct", "wall"):
+        np.testing.assert_allclose(level[name], above[name], atol=0.05, err_msg=name)
+    np.testing.assert_allclose(level["all"], above["all"], atol=0.2)
