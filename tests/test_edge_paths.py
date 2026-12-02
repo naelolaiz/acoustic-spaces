@@ -21,7 +21,9 @@ over edges the edge diffraction leaves to it as paths of their own: in the w sce
 path is there once and is BTM's, whichever module evaluates it, and the level steps
 little where a leg meets the screen's top; the paths over two edges by a wall in line
 count alike in both modules; and the fade nets nothing with the edge diffraction's
-paths."""
+paths. A path over edges has the same waves and spectrum whichever module evaluates it,
+however many paths are taken with it, and the fade's paths over two edges are the same
+whether the paths over one edge reflect on one side of their edge or on both."""
 
 from __future__ import annotations
 
@@ -2416,9 +2418,9 @@ def test_with_edge_paths_who_evaluates_a_path_over_edges_changes_no_number(
     planes, D(E0, E) and D(F, E) in the w scene, in first_order the fade does
     (EdgeFade._double_rows; in the garden some of them on two ways), each path as the
     edge diffraction's own, with its points, faces, reflections' cosines and energy,
-    bit for bit in the bands that add in pressure, and its spectrum there (in the
-    garden within 1e-15 of its level: the last bits of a few differ). In the other
-    bands within 1e-12 of its energy (the waves take their pieces in another order):
+    bit for bit in the bands that add in pressure, and its spectrum there, however many
+    paths each module takes together (EdgeDiffraction._spectrum). In the other bands
+    within 1e-12 of its energy (the waves take their pieces in another order):
     the edge diffraction's paths that carry less than the floor before the fade's
     pieces join their waves stay, with their pieces, until the fade's join leaves out
     those that still do (EdgeDiffraction.apply without the floor, EdgeFade.join). With
@@ -2445,9 +2447,7 @@ def test_with_edge_paths_who_evaluates_a_path_over_edges_changes_no_number(
             np.testing.assert_array_equal(ours, theirs, err_msg=name)
     coherent = 0
     if first.spectrum is not None:
-        np.testing.assert_allclose(first.spectrum, second.spectrum, rtol=0.0, atol=1e-15)
-        if where != "garden":
-            np.testing.assert_array_equal(first.spectrum, second.spectrum)
+        np.testing.assert_array_equal(first.spectrum, second.spectrum)
         coherent = first.spectrum.shape[1]
     np.testing.assert_array_equal(first.energy[:, :coherent], second.energy[:, :coherent])
     np.testing.assert_allclose(first.energy, second.energy, rtol=1e-12, atol=0.0)
@@ -2914,21 +2914,23 @@ def test_the_edge_diffraction_records_what_became_of_each_path_over_one_edge_it_
         assert edge_paths.key_tuples(_subset(tried["key"], kept)) == record
 
 
+@pytest.mark.parametrize("mode", ["first_order", "second_order"])
 def test_with_edge_paths_a_path_over_one_edge_the_edge_diffraction_never_tried_is_the_fade_s(
-    tmp_path: Path,
+    tmp_path: Path, mode: str
 ) -> None:
     """The w scene with an absorbing roof and wall and the directive source, the screen's
-    top at 0.62 m (first_order, pressure up to 500 Hz), with the switch on
+    top at 0.62 m (``mode``, pressure up to 500 Hz), with the switch on
     (EarlyStage._edge_paths). The path over the screen's top off the roof before it is
     of the edge diffraction's kinds, and it evaluates it. Left out of its enumeration
     (EdgeDiffraction._combos, and so of its chains' "tried") on purpose, the edge
     diffraction never tries it: the fade evaluates it (EdgeFade._theirs) and gives it
     as its row (EdgeFade._single_rows), with the edge diffraction's terms and energy bit
-    for bit, and the paths together have the level they had. The fade's paths over two
-    edges whose geometric waves continue it (has, EdgeFade._continued_singles) take it
-    from the fade's own paths over one edge then, as they took it from the edge
-    diffraction's record: over the roof's edge and the top, off the roof."""
-    room = _absorbing_room(tmp_path, "first_order", 0.62, wall=True)
+    for bit, and the paths together have the level they had. The paths over two edges
+    whose geometric waves continue it (has, EdgeFade._continued_singles) take it from
+    the fade's own paths over one edge then, as they took it from the edge
+    diffraction's record: over the roof's edge and the top, off the roof; the fade's in
+    first_order, the edge diffraction's own in second_order (EdgeDiffraction._double)."""
+    room = _absorbing_room(tmp_path, mode, 0.62, wall=True)
     room.scene.simulation.early._edge_paths = True
     model = TraceModel.from_room(room)
     top, roof = _edge(find_edges(model), 10.0, 0.62), _plane(model, 2, 0.0)
@@ -2938,7 +2940,9 @@ def test_with_edge_paths_a_path_over_one_edge_the_edge_diffraction_never_tried_i
         EdgeFade._single_rows,
         EdgeFade._doubles,
     )
-    got: dict = {"single": [], "rows": [], "has": []}
+    double_of, pair_waves = EdgeDiffraction._double, EdgeDiffraction._pair_waves
+    got: dict = {"single": [], "rows": [], "has": [], "ed_has": []}
+    inside = []
 
     def off_the_roof(edge, before, after) -> np.ndarray:
         geometric = model.geometric_plane[np.maximum(before, 0)]
@@ -2978,12 +2982,29 @@ def test_with_edge_paths_a_path_over_one_edge_the_edge_diffraction_never_tried_i
         got["has"].append(has)
         return out
 
+    def keep_double(self, *args, **kwargs):
+        inside.append(defaultdict(list))
+        try:
+            return double_of(self, *args, **kwargs)
+        finally:
+            got["ed_has"].append(inside.pop())
+
+    def keep_pair_waves(self, *args, **kwargs):
+        out = pair_waves(self, *args, **kwargs)
+        if inside and out is not None:
+            for way in range(len(out["e1"])):
+                key = ((int(out["e1"][way]), int(out["e2"][way])), ((), (), ()))
+                inside[-1][key].append((out["has1"][way] >= 0, out["has2"][way] >= 0))
+        return out
+
     levels = []
     for leave_out in (False, True):
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(EdgeDiffraction, "_single", keep_single)
             patch.setattr(EdgeFade, "_single_rows", keep_rows)
             patch.setattr(EdgeFade, "_doubles", keep_doubles)
+            patch.setattr(EdgeDiffraction, "_double", keep_double)
+            patch.setattr(EdgeDiffraction, "_pair_waves", keep_pair_waves)
             if leave_out:
                 patch.setattr(EdgeDiffraction, "_combos", never_tried)
             levels.append(total_energy(early_paths(room, threads=1)))
@@ -3007,14 +3028,22 @@ def test_with_edge_paths_a_path_over_one_edge_the_edge_diffraction_never_tried_i
     np.testing.assert_array_equal(ours["energy"][at, :coherent], theirs["energy"][row, :coherent])
     np.testing.assert_array_equal(ours["spectrum"][at], theirs["spectrum"][row])
     np.testing.assert_allclose(levels[1], levels[0], rtol=1e-12)
-    before, after = got["has"]
     corner = _edge(find_edges(model), 9.0, 0.0)
     over_both = ((corner, top), ((), (), ()))
-    assert any(first[roof_face].any() for first, _ in before[over_both] for roof_face in (1, 2))
-    for key in before.keys() & after.keys():
-        for (first, second), (first_now, second_now) in zip(before[key], after[key], strict=True):
-            np.testing.assert_array_equal(first_now, first, err_msg=str(key))
-            np.testing.assert_array_equal(second_now, second, err_msg=str(key))
+    # In second_order the edge diffraction evaluates the path over the two edges itself.
+    own = mode == "second_order"
+    assert len(got["ed_has"]) == (2 if own else 0)
+    evaluated, _ = got["ed_has"] if own else got["has"]
+    assert any(first[face].any() for first, _ in evaluated[over_both] for face in (1, 2))
+    for name in ("has", "ed_has"):
+        if not got[name]:
+            continue
+        before, after = got[name]
+        for key in before.keys() & after.keys():
+            pairs = zip(before[key], after[key], strict=True)
+            for (first, second), (first_now, second_now) in pairs:
+                np.testing.assert_array_equal(first_now, first, err_msg=f"{name} {key}")
+                np.testing.assert_array_equal(second_now, second, err_msg=f"{name} {key}")
 
 
 def _panel_past_an_end(folder: Path, start: float, swapped: bool) -> Room:
@@ -3179,3 +3208,151 @@ def test_the_bisection_does_not_seek_paths_through_the_point_where_the_lines_mee
     alone = _shortest_by_bisection(*(x[1:] for x in lines), tolerance=1e-7)
     assert (t1[1], t2[1], found[1]) == (alone[0][0], alone[1][0], alone[2][0])
     np.testing.assert_allclose([t1[1], t2[1]], [37.87, 0.789], atol=2e-3)
+
+
+def _sides_room(folder: Path, where: str, sides: str) -> Room:
+    """The w scene with a screen 0.45 m high at x = -5, between the source and the roof,
+    and the screen's top at 0.6 m ("G"), the w scene with the wall behind the source and
+    the screen's top at 0.63 m ("wall", both image sources, pressure up to 500 Hz), or
+    the archway example (:func:`_archway_room`), first_order, the paths over one edge
+    reflecting on ``sides`` (diffraction_reflections), with the switch on
+    (EarlyStage._edge_paths)."""
+    if where == "archway":
+        room = _archway_room(False)
+    else:
+        top, extra = (0.6, edge_diffraction.screen_quads(-5.0, 0.45))
+        if where == "wall":
+            top, extra = 0.63, _WALL_BEHIND
+        quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, top)
+        early = {"diffraction": "first_order", "method": "image_sources"}
+        early["coherent_max_band_hz"] = 500
+        name = f"{where}_{sides}"
+        room = edge_diffraction._room(
+            folder, name, quads + extra, SOURCE, LISTENER, {"early": early}
+        )
+    early = room.scene.simulation.early
+    early.diffraction_reflections = sides
+    early._edge_paths = True
+    return room
+
+
+@pytest.mark.parametrize("where", ["G", "wall", "archway"])
+def test_with_edge_paths_the_paths_over_two_edges_are_the_same_on_one_side_or_both(
+    tmp_path: Path, where: str
+) -> None:
+    """With the switch on (EarlyStage._edge_paths) the fade's paths over two edges
+    (EdgeFade._doubles) are the same whether the edge diffraction's paths over one edge
+    reflect on one side of the edge or on both (diffraction_reflections): their keys,
+    those there and those with terms, in the w scene with a low screen between the
+    source and the roof (G, the screen's top at 0.6 m), with the wall behind the source
+    (the top at 0.63 m) and in the archway example, first_order. On one side the edge
+    diffraction does not try the paths over one edge that reflect before the edge and
+    after it; it records them (its chains' "other_kinds"), and the pairs on their ways
+    are the fade's too (EdgeFade._on_tried_ways): some paths over two edges are there on
+    those ways alone."""
+    doubles_of, got = EdgeFade._doubles, []
+
+    def keep(self, *args, **kwargs):
+        out = doubles_of(self, *args, **kwargs)
+        got.append((self, out))
+        return out
+
+    found, on_their_ways = {}, 0
+    for sides in ("one_side", "both_sides"):
+        got.clear()
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(EdgeFade, "_doubles", keep)
+            early_paths(_sides_room(tmp_path, where, sides), threads=1)
+        ((fade, out),) = got
+        chains = out["chains"]
+        keys = _keys_of(chains)
+        there = {key for key, ok in zip(keys, chains["exists"], strict=True) if ok}
+        evaluated = {keys[chain] for chain in np.unique(chains["terms"]["chain"])}
+        found[sides] = (set(keys), there, evaluated)
+        record = fade.d.chains
+        # Reflecting before the edge and after it.
+        tried = record["tried"]["planes"]
+        both = np.all(tried[:, :, 0] >= 0, axis=1)
+        if sides == "one_side":
+            assert not both.any()
+            other = record["other_kinds"]["planes"]
+            assert len(other) and np.all(other[:, :, 0] >= 0)
+            on_their_ways = np.sum(chains["exists"] & (chains["tried"] >= len(tried)))
+        else:
+            assert both.any() and "other_kinds" not in record
+    assert found["one_side"] == found["both_sides"]
+    assert on_their_ways > 0
+
+
+def test_with_edge_paths_a_path_over_one_edge_has_the_same_waves_in_both_modules() -> None:
+    """In the archway example (first_order, :func:`_archway_room`, with image sources,
+    whose candidate specular paths give the fade all the edge diffraction's paths over
+    one edge, and the paths over one edge reflecting on both sides of the edge) with
+    the switch on (EarlyStage._edge_paths), each path over one edge the edge diffraction
+    evaluates has the waves of the fade's path with its key bit for bit
+    (EdgeFade._singles), those that reflect before the edge and after it too. Their
+    waves off a face of the edge reflect three times, and the early stage weakens the
+    third reflection by the size of its surface (TraceModel.size_from_order): in both
+    modules (EdgeDiffraction._own_sizes), and some of those waves keep less than their
+    whole pressure at 63 Hz."""
+    room = _archway_room(False)
+    early = room.scene.simulation.early
+    early.method, early.diffraction_reflections = "image_sources", "both_sides"
+    early._edge_paths = True
+    own_sizes, single_of = EdgeDiffraction._own_sizes, EdgeDiffraction._single
+    sizes, inside = [], []
+
+    def keep_sizes(self, *args, **kwargs):
+        out = own_sizes(self, *args, **kwargs)
+        if inside:
+            sizes.append(out)
+        return out
+
+    def keep_single(self, *args, **kwargs):
+        inside.append(True)
+        try:
+            return single_of(self, *args, **kwargs)
+        finally:
+            inside.pop()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(EdgeDiffraction, "_own_sizes", keep_sizes)
+        patch.setattr(EdgeDiffraction, "_single", keep_single)
+        got = _captured(room)
+    fade, chains, single = got["fade"], got["singles"]["chains"], got["single"]
+    keys, tau, terms = _chain_keys(chains), chains["key"]["tau"], chains["terms"]
+    index = {key: i for i, key in enumerate(keys)}
+    at = {int(i): j for j, i in enumerate(terms["chain"])}
+    in_line = set(single["in_line"].tolist())
+    seen = defaultdict(int)
+    for r, key in enumerate(_combo_keys(fade.model, fade.edges, single["c"])):
+        if r in in_line:
+            continue
+        j = at[index[key]]
+        np.testing.assert_array_equal(terms["waves"][j], single["waves"][r], err_msg=str(key))
+        seen[tuple(tau[index[key]].tolist())] += 1
+    assert seen[(1, 1, 1)] >= 10, dict(seen)
+    # Off a face of the edge (columns 1 and 2) at 63 Hz.
+    assert (np.concatenate(sizes)[:, 1:, 0] < 1.0).any()
+
+
+def test_with_edge_paths_a_path_s_spectrum_is_the_same_however_many_are_taken_with_it(
+    tmp_path: Path,
+) -> None:
+    """With the switch on (EarlyStage._edge_paths) the spectrum of a path over edges
+    (EdgeDiffraction._spectrum, which both modules use) is the same bit for bit taken
+    alone and among a thousand: numpy reuses a large temporary for a product, and
+    swaps a complex product's operands to do it, which rounds differently with fused
+    multiply-adds."""
+    room = _absorbing_room(tmp_path, "first_order", 0.62, wall=False)
+    room.scene.simulation.early._edge_paths = True
+    d = _captured(room)["fade"].d
+    assert d.edge_paths and d.coherent
+    rng = np.random.default_rng(1)
+    shape = (1000, *d.wavenumber.shape)
+    pressure = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    distance = rng.uniform(5.0, 50.0, len(pressure))
+    together = d._spectrum(pressure, distance)
+    for i in range(len(pressure)):
+        alone = d._spectrum(pressure[i : i + 1], distance[i : i + 1])
+        np.testing.assert_array_equal(alone[0], together[i], err_msg=str(i))

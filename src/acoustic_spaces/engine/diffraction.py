@@ -104,7 +104,13 @@ from acoustic_spaces.engine.early import (
     held,
 )
 from acoustic_spaces.engine.edge_paths import _backwards, _packed, chain_keys
-from acoustic_spaces.engine.model import MAX_CROSSINGS, TraceModel, plane_kinds, source_weights
+from acoustic_spaces.engine.model import (
+    MAX_CROSSINGS,
+    TraceModel,
+    plane_kinds,
+    size_scattering,
+    source_weights,
+)
 from acoustic_spaces.geometry.cells import _components
 from acoustic_spaces.geometry.outdoor import ON_GROUND_M, on_ground
 from acoustic_spaces.materials.bands import BANDS_PER_OCTAVE, Resolution, band_centres
@@ -1461,9 +1467,11 @@ class EdgeDiffraction:
         #: little to be among the paths it returned: "single" (over one edge) and
         #: "double" (over two) where it has some, each as :meth:`_chain_record` gives
         #: them, with ``path``, the row of each among the paths returned (-1 where it is
-        #: not); and "tried", the paths over one edge it tried, there or not, and what
-        #: became of each (its own enumeration, :meth:`_combos`); None where the model
-        #: has no edges.
+        #: not); "tried", the paths over one edge it tried, there or not, and what
+        #: became of each (its own enumeration, :meth:`_combos`); with edge_paths
+        #: without both_sides, "other_kinds", those it would try with both_sides
+        #: (reflecting before the edge and after it), whose ways the edge fade takes
+        #: too (EdgeFade._on_tried_ways); None where the model has no edges.
         self.chains: dict | None = None
         self.size = float(np.ptp(model.room.mesh.vertices, axis=0).max()) or 1.0
         self.offset = ray_offset(self.size)
@@ -1551,7 +1559,15 @@ class EdgeDiffraction:
         if not self.coherent:
             return None
         k = self.wavenumber[: self.coherent]
-        out = pressure[:, : self.coherent] * np.exp(1j * k[None] * distance[:, None, None])
+        if self.edge_paths:
+            # A product of complex arrays rounds differently with its operands swapped
+            # (fused multiply-adds), and numpy swaps them to reuse a large temporary: the
+            # phase is kept by name, so that a path's spectrum is the same however many
+            # paths are taken with it (those over edges of either module).
+            phase = np.exp(1j * k[None] * distance[:, None, None])
+            out = pressure[:, : self.coherent] * phase
+        else:
+            out = pressure[:, : self.coherent] * np.exp(1j * k[None] * distance[:, None, None])
         level = np.sqrt(np.mean(np.abs(out) ** 2, axis=2, keepdims=True))
         return np.where(level > 0.0, out / np.where(level > 0.0, level, 1.0), 1.0)
 
@@ -1645,7 +1661,7 @@ class EdgeDiffraction:
         double = None
         if self.two_edges:
             double = self._double(
-                listener, max_delay_s, single, clusters, first, left_out, self.chains
+                listener, max_delay_s, single, clusters, first, left_out, self.chains, paths
             )
         if single is None and double is None:
             if clusters is not None:
@@ -1939,7 +1955,9 @@ class EdgeDiffraction:
         edge_paths also ``key``, the key of each
         (:func:`~acoustic_spaces.engine.edge_paths.chain_keys`), none for one that
         reflects off the plane of a face of its edge next to it (the column of the path
-        without that plane)."""
+        without that plane). With edge_paths and reflections but without both_sides,
+        those that would reflect before the edge and after it, which it does not try, go
+        there as "other_kinds": ``edge`` and ``planes``, as "tried" has them."""
         edges = self.edges
         edge, side, t_s, rho_s, phi_s = self._source_side
         tolerance = _TOLERANCE * self.size
@@ -1979,13 +1997,15 @@ class EdgeDiffraction:
                 r2[ok],
             )
         ]
+        other = None  # the paths over one edge of kind 3 without both_sides
         if len(planes):
             images = self.model.mirror(np.broadcast_to(listener, (len(planes), 3)), planes)
             # Images of the listener for the source itself (kind 2) and, with both_sides,
             # for the source's images too (kind 3, a reflection on each side): those that
             # a path from the edge can reflect towards and that may touch the edge in time.
+            # With edge_paths kind 3 without both_sides too, for the record only.
             groups = [(2, np.flatnonzero(self.source_planes[side] < 0))]
-            if self.both_sides:
+            if self.both_sides or self.edge_paths:
                 groups.append((3, np.flatnonzero(self.source_planes[side] >= 0)))
             at = np.concatenate([g[1] for g in groups])
             found, cols = self._reaching(
@@ -2024,6 +2044,9 @@ class EdgeDiffraction:
                 else:
                     src = self.source_points[side[rows]]
                     before, after = self.source_planes[side[rows]], plane[sel]
+                if image_kind == 3 and not self.both_sides:
+                    other = (pe[sel], before, after)
+                    continue
                 parts.append(
                     (
                         pe[sel],
@@ -2054,6 +2077,9 @@ class EdgeDiffraction:
                 key["ok"] &= np.all(key["face_plane"] < 0, axis=1)
                 record["key"] = key
             chains["tried"] = record
+            if other is not None:
+                sides = np.stack([other[1], other[2]], axis=1)[:, :, None]
+                chains["other_kinds"] = {"edge": other[0], "planes": sides}
         if len(edge) == 0:
             return None
         # A path that touches the line of its edge within the tolerance of an end
@@ -2307,7 +2333,9 @@ class EdgeDiffraction:
         (:data:`_IN_LINE`; the paths tried there still to be evaluated are the rows of
         ``c`` in turn). With edge_paths, whether each wave's specular path is one the early
         stage would follow by ``max_delay_s`` (:attr:`edge_fade`) decides which terms
-        count, and the side exactly on a boundary is where that path was found."""
+        count, the side exactly on a boundary is where that path was found, and each
+        wave carries what the sizes of the surfaces it reflects off leave of it
+        (:meth:`_own_sizes`)."""
         edges = self.edges
         edge, kind = c["edge"], c["kind"]
         n = edges.wedge[edge]
@@ -2376,6 +2404,11 @@ class EdgeDiffraction:
                 self._classed(listener, paths, edge, c["phi_s"], planes, found, max_delay_s),
             )
             as_found = np.isin(np.arange(len(edge)), on_ways) | term["cornered"]
+            # What the sizes of the surfaces each wave reflects off leave of it, where the
+            # early stage weakens a path's reflections (off a face of the edge, the third
+            # reflection of a path that reflects before the edge and after it).
+            sizes = self._own_sizes(edge, c["point"], way["faces"], way["points"], way["before"])
+            waves = waves * sizes[:, :, :, None]
 
         # The waves' terms add up coherently, as one diffracted wave, except in the
         # transition zone round each wave's boundary: there its terms stand in for the
@@ -2504,6 +2537,104 @@ class EdgeDiffraction:
                 if model.face_impedance is not None or model.ground_part is not None:
                     kept[model.factor_faces(face)] = 1.0
                 amplitude[on_plane] *= np.sqrt(kept * (1.0 - model.scattering[face]))
+
+    def _size_share(self, face: np.ndarray, near: np.ndarray, far: np.ndarray) -> np.ndarray:
+        """(n, B) the share of the pressure of a reflection off ``face`` (n,) that its
+        surface's size leaves (:func:`~acoustic_spaces.engine.model.size_scattering`),
+        for sound from ``near`` (n, 3) meeting the face's plane where ``far`` (n, 3) lies
+        on it, or across from it."""
+        model = self.model
+        plane = model.face_plane[face]
+        normal, offset = model.plane_normal[plane], model.plane_offset[plane]
+        at = far - (np.einsum("ij,ij->i", normal, far) - offset)[:, None] * normal
+        incoming = at - near
+        distance = np.linalg.norm(incoming, axis=1)
+        cosine = np.abs(np.einsum("ij,ij->i", normal, incoming)) / np.maximum(distance, 1e-300)
+        width, length = model.surface_size[face].T
+        bands = np.zeros((len(face), len(model.band_hz)))
+        scattering = size_scattering(
+            width, length, distance, cosine, self.speed_of_sound, bands, model.band_hz
+        )
+        return np.sqrt(1.0 - scattering)
+
+    def _own_sizes(self, edge, point, faces, points, before) -> np.ndarray:
+        """(C, 3, B) the share of the pressure of each wave of the paths over one edge
+        ``edge`` (C,), touching it at ``point`` (C, 3), that the sizes of the surfaces it
+        reflects off leave, where the early stage weakens a path's reflection for it (the
+        TraceModel.size_from_order-th and later, :meth:`_size_share`): its reflections off
+        ``faces`` (C, m) at ``points`` (C, m, 3) in turn from the source, ``before`` (C,)
+        of them before the edge, and for the reflections off face 0 and face n, the face
+        at the edge's point, after those before the edge. Each meets its surface from the
+        point before it on the wave's way: the source, another reflection, or, for a
+        wave off a face, the edge's point."""
+        model, edges = self.model, self.edges
+        count, m = faces.shape
+        out = np.ones((count, 3, len(model.band_hz)))
+        if model.surface_size is None:
+            return out
+        first = model.size_from_order
+        source = np.broadcast_to(self.source, point.shape)
+        for place in range(m):
+            rows = np.flatnonzero(faces[:, place] >= 0)
+            prior = source[rows] if place == 0 else points[rows, place - 1]
+            after = place >= before[rows]  # a reflection after the edge
+            for column in range(3):
+                # Off a face, the wave reflects once more at the edge, before those after.
+                off = column > 0
+                sized = np.flatnonzero(place + 1 + (off & after) >= first)
+                if not len(sized):
+                    continue
+                at = rows[sized]
+                start = np.where((off & (place == before[at]))[:, None], point[at], prior[sized])
+                out[at, column] *= self._size_share(faces[at, place], start, points[at, place])
+        sized = np.flatnonzero(before + 1 >= first)
+        if len(sized):
+            last = points[sized, np.maximum(before[sized] - 1, 0)]
+            start = np.where((before[sized] > 0)[:, None], last, source[sized])
+            for side in (0, 1):
+                face = edges.face[edge[sized], side]
+                out[sized, side + 1] *= self._size_share(face, start, point[sized])
+        return out
+
+    def _pair_sizes(self, e1, e2, p1, p2, faces, points) -> np.ndarray:
+        """(W, 3, 3, B) the share of the pressure of each term (i, j) of the paths over
+        the edges ``e1`` and ``e2`` that the sizes of the surfaces it reflects off leave,
+        where the early stage weakens a path's reflection for it (the
+        TraceModel.size_from_order-th and later, :meth:`_size_share`): its reflections off
+        ``faces`` (W, 3, m) at ``points`` (W, 3, m, 3) before the first edge, between the
+        edges and after the second, and for a wave off a face of an edge, the face at the
+        edge's point (``p1``, ``p2``), in turn from the source. Each meets its surface
+        from the point before it on the wave's way: the source, another reflection, or,
+        after a wave off a face, the edge's point (as over one edge, :meth:`_own_sizes`)."""
+        model, edges = self.model, self.edges
+        count, _, m = faces.shape
+        out = np.ones((count, 3, 3, len(model.band_hz)))
+        if model.surface_size is None:
+            return out
+        source = np.broadcast_to(self.source, (count, 3))
+        none = np.full((count, 1), -1, dtype=np.int64)
+        for i in range(3):
+            for j in range(3):
+                at1 = none if i == 0 else edges.face[e1, i - 1][:, None]
+                at2 = none if j == 0 else edges.face[e2, j - 1][:, None]
+                way = np.hstack([faces[:, 0], at1, faces[:, 1], at2, faces[:, 2]])
+                where = np.concatenate(
+                    [points[:, 0], p1[:, None], points[:, 1], p2[:, None], points[:, 2]], axis=1
+                )
+                order = np.argsort(way < 0, axis=1, kind="stable")
+                way = np.take_along_axis(way, order, axis=1)
+                where = np.take_along_axis(where, order[..., None], axis=1)
+                start = source.copy()
+                for place in range(way.shape[1]):
+                    rows = np.flatnonzero(way[:, place] >= 0)
+                    if not len(rows):
+                        break
+                    if place + 1 >= model.size_from_order:
+                        out[rows, i, j] *= self._size_share(
+                            way[rows, place], start[rows], where[rows, place]
+                        )
+                    start[rows] = where[rows, place]
+        return out
 
     def _term_core(
         self,
@@ -3269,6 +3400,7 @@ class EdgeDiffraction:
         start: int,
         left_out=None,
         chains: dict | None = None,
+        specular: EarlyReflections | None = None,
     ):
         """The direct sound over two edges in turn (see the module notes), as
         :meth:`_single` gives the paths over one edge, with its pieces as rows from
@@ -3279,7 +3411,14 @@ class EdgeDiffraction:
         (:meth:`_alone`) and the source's directivity and the air; then which terms
         count (:meth:`_count`), and their pieces (:meth:`_chain_pieces`, to the waves
         :meth:`_double_waves` gives). With ``chains`` (a dict), the record of the paths'
-        ways (:meth:`_chain_record`) goes there as "double"."""
+        ways (:meth:`_chain_record`) goes there as "double".
+
+        With edge_paths, as the edge fade's paths over two edges are (EdgeFade._doubles):
+        the paths over one edge alone that the geometric waves continue are the edge
+        fade's (EdgeFade._continued_singles, with its paths over one edge at
+        ``listener``, ``specular`` the specular paths there, EdgeFade._singles_at); the
+        source's amplitude is :meth:`_radiated`'s; and each term carries what the sizes
+        of the faces it reflects off leave of it (:meth:`_pair_sizes`)."""
         edges = self.edges
         tolerance = _TOLERANCE * self.size
         edge_s, side_s, _, rho_s, phi_s = self._source_side
@@ -3301,7 +3440,20 @@ class EdgeDiffraction:
         if geometry is None:
             return None
 
+        fade = self.edge_fade
+        if self.edge_paths and fade is None:
+            raise ValueError(
+                "with edge_paths the paths over two edges continue the edge fade's paths "
+                "over one edge: make an EdgeFade for this edge diffraction"
+            )
+
         def alone(rows, e1, e2, phi_s1, phi_12, leave, graze):
+            if self.edge_paths:
+                # Those of the edge diffraction's kinds that it tried from its record,
+                # the others from the edge fade's own paths over one edge.
+                over_one = fade._singles_at(listener, specular, max_delay_s)
+                none = np.full((len(rows), 3, 1), -1, dtype=np.int64)
+                return fade._continued_singles(over_one, none, e1, e2, phi_s1, phi_12, leave, graze)
             # The path over the other edge alone that each geometric wave continues, and
             # the paths over one edge the rays found, also those left out as behind a face
             # (_in_front): with the source and the listener swapped, the path left out is
@@ -3319,6 +3471,8 @@ class EdgeDiffraction:
             return has1, has2, seen1, seen2
 
         def radiated(rows, p1, r0, distance):
+            if self.edge_paths:
+                return self._radiated(p1, r0, distance)
             # The source's directivity towards the first edge, and the air on the whole way.
             departure = (p1 - self.source) / r0[:, None]
             weight = source_weights(
@@ -3350,6 +3504,12 @@ class EdgeDiffraction:
         waves = first[:, :, None] * second[:, None, :] * common[:, None, None]  # (C, 3, 3, B, M)
         classed = None
         if self.edge_paths:
+            # What the sizes of the faces of the edges each term reflects off leave of it.
+            rows = pair["rows"]
+            p1, p2 = geometry["p1"][rows], geometry["p2"][rows]
+            no_faces = np.full((len(e1), 3, 1), -1, dtype=np.int64)
+            sizes = self._pair_sizes(e1, e2, p1, p2, no_faces, np.zeros((len(e1), 3, 1, 3)))
+            waves = waves * sizes[:, :, :, :, None]
             # The paths over one edge alone that the geometric waves continue: without
             # planes, or off the wave's face; those that cannot be count by the side they
             # are found on too (_count).
