@@ -19,11 +19,13 @@ bounces free, and in wind as in still air), on both sides of their boundaries, a
 level past the end of a screen in a row steps little. With it the fade gives the paths
 over edges the edge diffraction leaves to it as paths of their own: in the w scene each
 path is there once and is BTM's, whichever module evaluates it, and the level steps
-little where a leg meets the screen's top; the paths over two edges by a wall in line
-count alike in both modules; and the fade nets nothing with the edge diffraction's
-paths. A path over edges has the same waves and spectrum whichever module evaluates it,
-however many paths are taken with it, and the fade's paths over two edges are the same
-whether the paths over one edge reflect on one side of their edge or on both."""
+little where a leg meets the screen's top, and where a path off a wall and over a top
+that crosses the wall's end leaves the wall there; the paths over two edges by a wall
+in line count alike in both modules; and the fade nets nothing with the edge
+diffraction's paths. A path over edges has the same waves and spectrum whichever module
+evaluates it, however many paths are taken with it, and the fade's paths over two edges
+are the same whether the paths over one edge reflect on one side of their edge or on
+both."""
 
 from __future__ import annotations
 
@@ -2667,6 +2669,102 @@ def test_with_edge_paths_the_path_over_both_edges_takes_the_jump_of_the_one_over
     jump = after["E0E<S"] - before["E0E<S"]
     np.testing.assert_allclose(jump, before["E0<S"], rtol=0.0, atol=2e-3)
     assert abs(before["E0<S"][0]) > 0.8
+
+
+#: A wall in the plane y = -6 m on the side x < 0, its upright end at x = 0, and a
+#: barrier in the plane y = 6 m with its top along x at z = 3 m: the wall's end and the
+#: barrier's top cross.
+_CROSSED = [
+    [(-40.0, -6.0, -40.0), (0.0, -6.0, -40.0), (0.0, -6.0, 10.0), (-40.0, -6.0, 10.0)],
+    [(-40.0, 6.0, -40.0), (40.0, 6.0, -40.0), (40.0, 6.0, 3.0), (-40.0, 6.0, 3.0)],
+]
+#: The listener of the crossed scene, behind the barrier.
+_CROSSED_LISTENER = (-10.0, 10.0, 0.0)
+
+
+def _crossed_room(folder: Path, x: float, mode: str, swapped: bool = False) -> Room:
+    """The crossed scene (_CROSSED) with the source at (``x``, -2, 0) in front of the
+    wall and the listener behind the barrier, or the other way round for ``swapped``:
+    image sources, the paths over edges in ``mode``, pressure up to 500 Hz, with the
+    switch on (EarlyStage._edge_paths)."""
+    source, listener = (x, -2.0, 0.0), _CROSSED_LISTENER
+    if swapped:
+        source, listener = listener, source
+    early = {"diffraction": mode, "method": "image_sources", "coherent_max_band_hz": 500}
+    name = f"crossed_{x}_{mode}_{swapped}"
+    room = edge_diffraction._room(folder, name, _CROSSED, source, listener, {"early": early})
+    room.scene.simulation.early._edge_paths = True
+    return room
+
+
+def _crossed_rows(folder: Path, x: float, mode: str) -> dict:
+    """The paths of the crossed scene with the source at (``x``, -2, 0)
+    (:func:`_crossed_room`) that go over the barrier's top right after the wall: off the
+    wall and over the top (T<Sw), and over the wall's end and then the top (WT<S); by
+    name, each one's pressure over the free-field direct sound at 63 and 125 Hz,
+    averaged over each band's frequencies."""
+    room = _crossed_room(folder, x, mode)
+    paths = early_paths(room, threads=1)
+    frequencies, _ = band_frequencies(bands="octave")
+    k = 2.0 * np.pi * frequencies[:2] / room.speed_of_sound()  # (2, M)
+    length = float(np.linalg.norm(np.subtract(_CROSSED_LISTENER, (x, -2.0, 0.0))))
+    direct = np.exp(-1j * k * length) / (np.sqrt(4.0 * np.pi) * length)
+    late = np.exp(-1j * k[None] * paths.distance_m[:, None, None])
+    pressure = np.sqrt(paths.energy[:, :2, None]) * paths.spectrum[:, :2] * late
+    rows = {}
+    for i, points in enumerate(paths.points):
+        inner = np.asarray(points)[1:-1]
+        if len(inner) != 2 or not np.allclose(inner[1, 1:], (6.0, 3.0)):
+            continue
+        if len(paths.faces[i]):
+            name = "T<Sw"
+        elif np.allclose(inner[0, :2], (0.0, -6.0), rtol=0.0, atol=1e-9):
+            name = "WT<S"
+        else:
+            continue
+        assert name not in rows
+        rows[name] = np.mean(pressure[i] / direct, axis=1)
+    return rows
+
+
+@pytest.mark.parametrize("mode", ["first_order", "second_order"])
+def test_with_edge_paths_a_path_over_crossed_edges_takes_the_jump_of_the_one_over_the_second(
+    tmp_path: Path, mode: str
+) -> None:
+    """The crossed scene (_CROSSED, ``mode``, pressure up to 500 Hz) with the source
+    0.01 mm either side of where the path off the wall and over the barrier's top (T<Sw)
+    meets the wall's end, with the switch on (EarlyStage._edge_paths): that path goes,
+    and the path over the wall's end and then the top (WT<S: the fade's in first_order,
+    the edge diffraction's in second_order) steps by what it was, within 0.01 % of it at
+    63 and 125 Hz. On the end's boundary its wave at the top is curved like the source's
+    image's in the wall, across the path and in the plane through the path and the top
+    alike, so that the top's distance parameter and the spreading after it are those of
+    T<Sw (EdgeDiffraction._pair_waves). The level steps by less than 0.001 dB in every
+    band, and it is the same both ways round within 0.01 dB (with the wave curved so
+    across the path only, WT<S takes 0.97 to 0.98 of the jump, the level steps by 0.04
+    to 0.07 dB and the two ways round are up to 0.035 dB apart)."""
+    # Where T<Sw's reflection point is the wall's end: its point on the top divides the
+    # way from the source's image (y = -10) to the listener in the ratio of their
+    # distances from the top's line, and the leg to it meets the wall's plane a quarter
+    # of the way along.
+    near, far = np.hypot(16.0, 3.0), np.hypot(4.0, 3.0)
+    share = 0.25 * near / (near + far)
+    boundary = -share * _CROSSED_LISTENER[0] / (1.0 - share)
+    h = 1e-5
+    before = _crossed_rows(tmp_path, boundary - h, mode)
+    after = _crossed_rows(tmp_path, boundary + h, mode)
+    assert "T<Sw" in before and "T<Sw" not in after
+    jump = after["WT<S"] - before["WT<S"]
+    np.testing.assert_allclose(jump, before["T<Sw"], rtol=1e-4, atol=0.0)
+    levels = {}
+    for x in (boundary - h, boundary + h):
+        for swapped in (False, True):
+            room = _crossed_room(tmp_path, x, mode, swapped)
+            levels[x, swapped] = edge_diffraction.whole_early_stage(room)
+    step = levels[boundary + h, False] - levels[boundary - h, False]
+    np.testing.assert_allclose(step, 0.0, atol=1e-3)
+    for x in (boundary - h, boundary + h):
+        np.testing.assert_allclose(levels[x, True], levels[x, False], rtol=0.0, atol=0.01)
 
 
 def _wall_in_line(y: float, on: bool) -> Room:

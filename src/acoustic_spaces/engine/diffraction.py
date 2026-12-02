@@ -4026,6 +4026,19 @@ class EdgeDiffraction:
             * (r1 + r2)[:, None, None]
             / (r1[:, None, None] * (radius2 + r2[:, None, None]))
         )
+        # How the first edge's wave spreads after the second edge: by its radius in the
+        # plane through the path and the second edge. With edge_paths that radius takes
+        # the hand-off too, from radius2 across the path in place of r1, in the second
+        # edge's distance parameter and in the spreading: on the first edge's boundary
+        # (radius2 = r0 + r1) both are then those of the path over the second edge alone,
+        # whatever the angle between the edges.
+        spreading = np.sqrt(rho_e / (r2 * (rho_e + r2)))[:, None, None]
+        if self.edge_paths:
+            rho_h = 1.0 / (
+                qa[:, None, None] / radius2 + (1.0 - qa)[:, None, None] / along[:, None, None]
+            )
+            kl2 = kl2 * (1.0 + r2[:, None, None] / rho_h) / (1.0 + (r2 / rho_e)[:, None, None])
+            spreading = np.sqrt(rho_h / (r2[:, None, None] * (rho_h + r2[:, None, None])))
         kl1 = (
             kl1
             * radius1
@@ -4115,7 +4128,7 @@ class EdgeDiffraction:
         amplitude /= np.sqrt(r0 * r1 * (r0 + r1))[:, None]
         common = (
             amplitude[:, :, None]
-            * np.sqrt(rho_e / (r2 * (rho_e + r2)))[:, None, None]
+            * spreading
             * wedge_prefactor(n1[:, None, None], k, sin1[:, None, None])
             * wedge_prefactor(n2[:, None, None], k, sin2[:, None, None])
             * np.exp(-1j * k * distance[:, None, None])
