@@ -3906,3 +3906,84 @@ def test_with_edge_paths_a_reflection_past_an_edge_s_end_stays_where_its_face_en
         1e-9 * 10.0,
     )
     assert leaves.tolist() == [False, True]
+
+
+def test_with_edge_paths_a_path_over_one_edge_that_a_path_over_two_continues_is_a_row() -> None:
+    """The street example's car near x = 30.38 m, heard in the garden, with the switch on
+    (EarlyStage._edge_paths): the path off the ground, over the offices' façade's end at
+    x = 30 m (edge 11) and the barrier's top (edge 14) and off the ground again has a
+    wave off the façade at the façade's end, whose boundary the car crosses between
+    30.3795 and 30.38 m. On one side of it the path over the barrier's top alone, off the
+    ground and the façade before the top and off the ground after it, is there (its
+    reflection off the façade short of the façade's end), and the path over two edges
+    steps there by that path's pressure. Neither module looked for that path, and the
+    level stepped by 0.64 dB at 125 Hz; found from its key (EdgeFade._lower_singles), it
+    is a row at 30.3795 m and not at 30.38 m, and the level steps by less than 0.05 dB
+    in every band."""
+    scene = _garden_scene("first_order")
+    room = Room.from_scene(scene)
+    levels, rows = [], []
+    for x in (30.3795, 30.38):
+        car = scene.sources[0].model_copy(update={"position": (x, -2.0, 0.05)})
+        moved = Room.from_scene(scene.model_copy(update={"sources": [car]}), reuse=room)
+        moved.scene.simulation.early._edge_paths = True
+        paths = early_paths(moved)
+        levels.append(10.0 * np.log10(total_energy(paths)))
+        # Over the barrier's top alone, off the ground and the façade (y = -6) before it
+        # and off the ground after it.
+        found = 0
+        for i in np.flatnonzero(paths.diffracted & (paths.edge == 14) & (paths.order == 3)):
+            points = np.asarray(paths.points[i])
+            before = sorted(np.isclose(points[1:3, [1, 2]], [-6.0, 0.0]).tolist())
+            if before == [[False, True], [True, False]] and np.isclose(points[4, 2], 0.0):
+                found += 1
+        rows.append(found)
+    assert rows == [1, 0]
+    assert np.abs(levels[1] - levels[0]).max() < 0.05
+
+
+def test_with_edge_paths_a_path_over_one_edge_from_its_key_reflects_where_the_listener_is_not(
+    monkeypatch,
+) -> None:
+    """A rigid building outdoors, its wall along y = 0 from x = 10 to 20 m, the source at
+    (0, 0, 1) in the wall's plane and the listener at the wall's far corner (20, 0, 1.5),
+    in the plane of the building's end (x = 20) too, with the switch on
+    (EarlyStage._edge_paths). The paths over the near corner and the far one continue
+    at the far one, off its face in the end's plane, the path over the near corner alone
+    that reflects off that plane after it, at the listener's own point. Found from its
+    key (EdgeFade._lower_singles), such a path is taken as the edge diffraction takes a
+    reflection (EdgeDiffraction._facing): only off a plane the listener (the source, before
+    the edge) lies in front of. Without that the path over the near corner came twice,
+    once with a leg of no length after it, and the level at the corner rose by 3.4 dB at
+    63 Hz. No row has such a leg; one is over the near corner as long as the way over it,
+    and the level is that with no path over one edge found from its key."""
+    scene = {
+        "geometry": {
+            "ground": {"extent": [[-45, -45], [45, 45]], "sky": 20.0},
+            "buildings": [
+                {"name": "h", "footprint": [[10, 0], [20, 0], [20, 10], [10, 10]], "height": 6}
+            ],
+        },
+        "materials": {"hard": {"absorption": [0.0] * 8, "scattering": 0.0}},
+        "default_material": "hard",
+        "sources": [{"name": "s", "position": [0.0, 0.0, 1.0]}],
+        "listeners": [{"name": "l", "position": [20.0, 0.0, 1.5]}],
+        "simulation": {"early": {"diffraction": "second_order"}},
+    }
+    room = Room.from_scene(Scene.model_validate(scene))
+    room.scene.simulation.early._edge_paths = True
+    paths = early_paths(room, threads=1)
+    legs = [np.linalg.norm(np.diff(np.asarray(p), axis=0), axis=1).min() for p in paths.points]
+    assert min(legs) > 1e-6
+    way = float(np.hypot(10.0, 0.25) + np.hypot(10.0, 0.25))
+    over_near = [
+        i
+        for i in np.flatnonzero(paths.diffracted)
+        if np.allclose(np.asarray(paths.points[i])[1, :2], [10.0, 0.0])
+        and abs(paths.distance_m[i] - way) < 1e-6
+    ]
+    assert len(over_near) == 1
+    monkeypatch.setattr(EdgeFade, "_lower_singles", lambda self, *args: None)
+    np.testing.assert_allclose(
+        total_energy(early_paths(room, threads=1)), total_energy(paths), rtol=1e-12
+    )
