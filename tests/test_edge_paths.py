@@ -52,6 +52,9 @@ from acoustic_spaces.engine.diffraction import (
     _LEFT_OUT,
     _NOT_THERE,
     EdgeDiffraction,
+    _face_in_place,
+    _in_places,
+    _screen_frames,
     _subset,
     band_frequencies,
     find_edges,
@@ -4155,3 +4158,224 @@ def test_with_edge_paths_a_path_over_one_edge_from_its_key_reflects_where_the_li
     np.testing.assert_allclose(
         total_energy(early_paths(room, threads=1)), total_energy(paths), rtol=1e-12
     )
+
+
+def _stepped_model(folder: Path) -> TraceModel:
+    """The model of a room 3 m high whose plan steps once: 7 x 5 m, and beside it 7 x
+    4.5 m 3 m further along, the two open to each other from x = 3 to 7 m. The plane y =
+    5 m holds two of its walls, which face opposite ways (from x = 0 to 3 m, with its
+    room on the side y < 5 m, and from x = 7 to 10 m, with its room on the side y > 5
+    m), and a panel 2 m high standing free in the opening (from x = 3.5 to 6.5 m)."""
+    plan = [(0, 0), (7, 0), (7, 5), (10, 5), (10, 9.5), (3, 9.5), (3, 5), (0, 5)]
+    quads = [
+        [(x0, y0, 0), (x1, y1, 0), (x1, y1, 3), (x0, y0, 3)]
+        for (x0, y0), (x1, y1) in zip(plan, plan[1:] + plan[:1], strict=True)
+    ]
+    for z in (0, 3):
+        for x0, y0, x1, y1 in ((0, 0, 7, 5), (3, 5, 10, 9.5)):
+            quads.append([(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)])
+    quads.append([(3.5, 5, 0), (6.5, 5, 0), (6.5, 5, 2), (3.5, 5, 2)])
+    lines = []
+    for n, quad in enumerate(quads):
+        lines += [f"v {x} {y} {z}" for x, y, z in quad]
+        lines.append("f " + " ".join(str(4 * n + i + 1) for i in range(4)))
+    obj = folder / "stepped.obj"
+    obj.write_text("\n".join(lines) + "\n")
+    room = Room.from_scene(
+        Scene.model_validate(
+            {
+                "geometry": {"file": str(obj)},
+                "materials": {"wall": {"absorption": [0.1] * 8, "scattering": 0.0}},
+                "default_material": "wall",
+                "sources": [{"name": "s", "position": [5.5, 4.0, 1.0]}],
+                "listeners": [{"name": "l", "position": [5.0, 7.0, 1.0]}],
+            }
+        )
+    )
+    return TraceModel.from_room(room)
+
+
+def test_with_edge_paths_a_reflection_is_on_a_face_of_any_plane_in_its_place(
+    tmp_path: Path,
+) -> None:
+    """Two walls that face opposite ways and a panel standing free between them lie in
+    one geometric plane (TraceModel.geometric_plane), which is two of the model's planes
+    (_stepped_model). With the switch on (EarlyStage._edge_paths) a path over edges that
+    reflects off either is on a face of any plane in that place that it meets from the
+    front, or that has a room on both sides (_face_in_place), whichever of the two
+    planes it is written with; the planes that hold an edge are all the planes in their
+    places (_in_places)."""
+    model = _stepped_model(tmp_path)
+    planes = np.flatnonzero(
+        (np.abs(model.plane_normal[:, 1]) > 0.999) & np.isclose(np.abs(model.plane_offset), 5.0)
+    )
+    assert len(planes) == 2
+    assert model.geometric_plane[planes[0]] == model.geometric_plane[planes[1]]
+    np.testing.assert_array_equal(
+        _in_places(model, np.array([[planes[1], -1], [-1, -1]])), [planes, [-1, -1]]
+    )
+    tolerance = 1e-9 * 15.0
+
+    def face(plane, x: float, z: float, side: float) -> int:
+        point, image = np.array([x, 5.0, z]), np.array([x, side, z])
+        return _face_in_place(model, int(plane), point, image, tolerance)
+
+    for plane in planes:
+        # The wall from x = 7 to 10 m, met from its room and not from behind, and the
+        # one from x = 0 to 3 m, in the other of the two planes.
+        far = face(plane, 8.5, 1.5, 7.0)
+        near = face(plane, 1.5, 1.5, 3.0)
+        assert far >= 0 and near >= 0
+        assert model.face_plane[far] != model.face_plane[near]
+        assert face(plane, 8.5, 1.5, 3.0) == -1 and face(plane, 1.5, 1.5, 7.0) == -1
+        # The panel, met from either side, and nothing in the opening beside it.
+        panel = face(plane, 5.0, 1.0, 3.0)
+        assert model.face_two_sided[panel] and face(plane, 5.0, 1.0, 7.0) == panel
+        assert face(plane, 3.2, 1.0, 3.0) == -1
+
+
+def _free_panel_room(folder: Path, turn: float) -> Room:
+    """A room 10 x 8 x 3 m with a panel 2 m wide and 2 m high standing free in the plane
+    x = 5 m (from y = 3 to 5 m), turned by ``turn`` degrees about z, with second-order
+    diffraction and the switch on (EarlyStage._edge_paths): the source just past one end
+    of the panel and above its top, the listener on its other side."""
+    walls = [
+        [(0, 0, 0), (10, 0, 0), (10, 0, 3), (0, 0, 3)],
+        [(10, 0, 0), (10, 8, 0), (10, 8, 3), (10, 0, 3)],
+        [(10, 8, 0), (0, 8, 0), (0, 8, 3), (10, 8, 3)],
+        [(0, 8, 0), (0, 0, 0), (0, 0, 3), (0, 8, 3)],
+        [(0, 0, 0), (0, 8, 0), (10, 8, 0), (10, 0, 0)],
+        [(0, 0, 3), (10, 0, 3), (10, 8, 3), (0, 8, 3)],
+    ]
+    panel = [(5, 3, 0), (5, 5, 0), (5, 5, 2), (5, 3, 2)]
+    cos, sin = np.cos(np.radians(turn)), np.sin(np.radians(turn))
+    rotation = np.array([[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]])
+    lines = []
+    for quad in [*walls, panel]:
+        lines += ["v " + " ".join(f"{c:.15g}" for c in rotation @ corner) for corner in quad]
+        lines.append("f -4 -3 -2 -1")
+    obj = folder / f"free_panel_{turn:g}.obj"
+    obj.write_text("\n".join(lines) + "\n")
+    room = Room.from_scene(
+        Scene.model_validate(
+            {
+                "geometry": {"file": str(obj)},
+                "materials": {"wall": {"absorption": [0.1] * 8, "scattering": 0.0}},
+                "default_material": "wall",
+                "sources": [{"name": "s", "position": (rotation @ [5.52, 5.93, 2.21]).tolist()}],
+                "listeners": [{"name": "l", "position": (rotation @ [2.37, 2.82, 0.97]).tolist()}],
+                "simulation": {
+                    "seed": 1,
+                    "ir_length_s": 0.3,
+                    "scattering": {"from_size": False},
+                    "early": {"max_order": 1, "diffraction": "second_order"},
+                },
+            }
+        )
+    )
+    room.scene.simulation.early._edge_paths = True
+    return room
+
+
+@pytest.mark.parametrize("turn", [0.0, 30.0])
+def test_with_edge_paths_a_way_off_the_floor_along_a_panel_is_there_turned_or_not(
+    tmp_path: Path, turn: float
+) -> None:
+    """The path over a free panel's top past its end, down off the floor and back up over
+    the top (_free_panel_room) runs in the panel's plane from the floor to the top,
+    along the panel: it is not stopped by it there (_reflect_all, as _clear_along). In
+    the room turned by 30 degrees that way lies in the plane within rounding, where a
+    ray would meet the panel or not by how the coordinates round: the path is there
+    both ways."""
+    room = _free_panel_room(tmp_path, turn)
+    got = _pairs_captured(room)
+    fade = got["fade"]
+    edges, model = fade.edges, fade.model
+    (top,) = np.flatnonzero(np.isclose(edges.start[:, 2], 2.0) & np.isclose(edges.end[:, 2], 2.0))
+    floor = _plane(model, 2, 0.0)
+    chains = got["doubles"]["chains"]
+    planes = chains["planes"]
+    way = (chains["edges"] == top).all(axis=1) & (planes[:, 1, 0] == floor)
+    way &= (planes[:, 1, 1:] < 0).all(axis=1) & (planes[:, [0, 2]] < 0).all(axis=(1, 2))
+    (chain,) = np.flatnonzero(way)
+    assert chains["exists"][chain]
+    t1 = chains["geometry"]["t1"][chain]
+    assert t1 < 0.0 or t1 > edges.length[top]  # past the top's end
+
+
+def _drawn_panel_room(folder: Path, faces: list) -> Room:
+    """A room 6 x 4 x 3 m with a panel 2 m wide and 2 m high standing free in the plane x =
+    3 m, drawn as ``faces`` (each a list of its corners), with first-order diffraction,
+    the image sources and the switch on (EarlyStage._edge_paths): the source on one side
+    of the panel, the listener on the other."""
+    box = [
+        [(0, 0, 0), (0, 4, 0), (6, 4, 0), (6, 0, 0)],
+        [(0, 0, 3), (6, 0, 3), (6, 4, 3), (0, 4, 3)],
+        [(0, 0, 0), (6, 0, 0), (6, 0, 3), (0, 0, 3)],
+        [(0, 4, 0), (0, 4, 3), (6, 4, 3), (6, 4, 0)],
+        [(0, 0, 0), (0, 0, 3), (0, 4, 3), (0, 4, 0)],
+        [(6, 0, 0), (6, 4, 0), (6, 4, 3), (6, 0, 3)],
+    ]
+    lines = ["g room"]
+    for n, quad in enumerate([*box, *faces]):
+        if n == len(box):
+            lines.append("g panel")
+        lines += [f"v {x} {y} {z}" for x, y, z in quad]
+        lines.append("f -4 -3 -2 -1")
+    obj = folder / f"drawn_panel_{len(faces)}_{faces[0][1][1]}.obj"
+    obj.write_text("\n".join(lines) + "\n")
+    room = Room.from_scene(
+        Scene.model_validate(
+            {
+                "geometry": {"file": str(obj)},
+                "materials": {"wall": {"absorption": [0.1] * 8, "scattering": 0.0}},
+                "default_material": "wall",
+                "sources": [{"name": "s", "position": [1.5, 2.0, 1.0]}],
+                "listeners": [{"name": "l", "position": [4.5, 2.1, 1.1]}],
+                "simulation": {
+                    "ir_length_s": 0.5,
+                    "scattering": {"from_size": False},
+                    "early": {
+                        "method": "image_sources",
+                        "max_order": 2,
+                        "diffraction": "first_order",
+                    },
+                },
+            }
+        )
+    )
+    room.scene.simulation.early._edge_paths = True
+    return room
+
+
+def test_with_edge_paths_a_panel_is_heard_alike_however_its_faces_are_drawn(
+    tmp_path: Path,
+) -> None:
+    """A free-standing panel drawn once, drawn once the other way round, and drawn as two
+    faces back to back (_drawn_panel_room): with the switch on (EarlyStage._edge_paths)
+    the same early paths, bit for bit. Each edge open all round takes its frame with its
+    normal's first component positive (_screen_frames), so that the angles round it do
+    not depend on the drawing. With the frames as drawn, the panel drawn back to back
+    was the panel drawn once to 3.5e-9 of a path's strongest band (500 Hz, the path over
+    the panel's two upright ends along it): a frame and its mirror image give the paths
+    only to rounding, which the phase curvature by finite differences
+    (_phase_curvature) and the transition function's power series near its end (1e-8)
+    make that large; with the curvature worked out exactly it was still 1.3e-9. And a
+    ray that looks for a reflection off the panel away from its edges meets the face it
+    passes from behind as soon as the one it reflects off (_reflect_all): drawn back to
+    back, the panel lost the five paths that reflect off it and then off the wall behind
+    the source on their way over its edges (295 paths for 300; -42.5 to -57.6 dB at
+    63 Hz)."""
+    front = [(3, 1, 0), (3, 3, 0), (3, 3, 2), (3, 1, 2)]
+    found = []
+    for faces in ([front], [front[::-1]], [front, front[::-1]]):
+        paths = early_paths(_drawn_panel_room(tmp_path, faces))
+        order = np.lexsort((paths.energy[:, 0], paths.distance_m, paths.edge))
+        found.append((paths.edge[order], paths.order[order], paths.energy[order]))
+        edges = _screen_frames(find_edges(TraceModel.from_room(_drawn_panel_room(tmp_path, faces))))
+        panel = np.isclose(edges.wedge, 2.0)
+        assert panel.sum() == 4
+        np.testing.assert_array_equal(edges.normal[panel], [[1.0, 0.0, 0.0]] * 4)
+    for other in found[1:]:
+        for got, want in zip(other, found[0], strict=True):
+            np.testing.assert_array_equal(got, want)

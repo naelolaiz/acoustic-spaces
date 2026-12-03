@@ -132,6 +132,7 @@ from acoustic_spaces.engine.diffraction import (
     MIN_RELATIVE_ENERGY,
     EdgeDiffraction,
     _clear,
+    _facing,
     _first_solid,
     _image_sources,
     _in_front_of_faces,
@@ -5214,16 +5215,6 @@ def _towards(model, point, image, planes, fallback) -> tuple[np.ndarray, np.ndar
     met = np.isfinite(first)
     where = np.where(met[:, None], point + np.where(met, first, 0.0)[:, None] * toward, fallback)
     return where, met_plane
-
-
-def _facing(model, faces: np.ndarray, side: np.ndarray) -> np.ndarray:
-    """(n,) whether a path from the side of each face's plane where ``side`` (n, 3) lies
-    (the image of the source it comes from) reflects off each of ``faces`` (n,): that
-    is the face's front (or ``side`` lies on its plane), or the face has a room on both
-    sides (:attr:`~acoustic_spaces.engine.model.TraceModel.face_two_sided`)."""
-    plane = model.face_plane[faces]
-    height = np.einsum("ij,ij->i", model.plane_normal[plane], side) - model.plane_offset[plane]
-    return model.face_two_sided[faces] | (height >= 0.0)
 
 
 def _nearest_face(model, planes: np.ndarray, point: np.ndarray, side: np.ndarray) -> int:

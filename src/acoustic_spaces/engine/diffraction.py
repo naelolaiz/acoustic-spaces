@@ -99,6 +99,7 @@ from acoustic_spaces.engine.early import (
     EarlyReflections,
     _canonical,
     _face_at,
+    _faces_at,
     _mirrors,
     _over,
     held,
@@ -1475,6 +1476,8 @@ class EdgeDiffraction:
             raise ValueError(f"unknown diffraction mode {mode!r}")
         self.model = model
         self.edges = find_edges(model) if edges is None else edges
+        if edge_paths:
+            self.edges = _screen_frames(self.edges)
         self.source = np.asarray(source, dtype=float)
         self.speed_of_sound = float(speed_of_sound)
         self.air = np.asarray(air, dtype=float)
@@ -1538,8 +1541,13 @@ class EdgeDiffraction:
         #: (_planes_holding), padded with -1. The rays that test a path over an edge
         #: start off it and can cross such a plane (the wall a doorway's lintel lies in,
         #: past the doorway's side) where the path, which meets the plane at its point on
-        #: the edge only, does not: they pass the faces of those planes.
+        #: the edge only, does not: they pass the faces of those planes. With edge_paths
+        #: also those of the other planes in their places (TraceModel.geometric_plane),
+        #: whichever of them holds a face there (a panel in line with two walls that
+        #: face opposite ways lies in the plane of one of them).
         self.holding = _planes_holding(model, self.edges, _TOLERANCE * self.size)
+        if self.edge_paths:
+            self.holding = _in_places(model, self.holding)
 
         # The source and its images in the planes it faces; the source side of a
         # diffracted path is one of them, the listener side the listener or its image.
@@ -2223,13 +2231,18 @@ class EdgeDiffraction:
             "t_line": t_line[sel],
         }
 
-    def _face_from_point(self, hit, face, met, plane, edge, t, at_edge, target, ahead, tolerance):
+    def _face_from_point(
+        self, hit, face, met, plane, edge, t, at_edge, target, ahead, tolerance, in_place=False
+    ):
         """``hit`` (n,), whether each ray found its path off a face of ``plane`` (n,) (at
         ``met`` (n, 3), on ``face`` (n,)), with the paths whose ray's start does not stand
         for the point ``at_edge`` (n, 3) on ``edge`` (n,), ``t`` (n,) along its line,
         looked at again from the point, the path going on to ``target`` (n, 3: the image
         it reflects towards), its ray starting ``ahead`` (n,) along the edge from the
-        point (0 inside the edge's ends).
+        point (0 inside the edge's ends). With ``in_place``, the face looked for there is
+        one of any plane in the place of ``plane`` that the path meets from the front or
+        that has a room on both sides (:func:`_face_in_place`), as :func:`_reflect_all`
+        takes it.
 
         Where the point lies no farther from the plane than the ray starts from it, the
         ray's start does not stand for the point: the ray can meet a face of the plane (a
@@ -2264,8 +2277,13 @@ class EdgeDiffraction:
         far = np.flatnonzero(far & ((ahead == 0.0) | self.edge_paths))
         if len(far):
             recheck[far[~_over(model, face[far], crossing[far])]] = True
+        side = model.mirror(target, plane) if in_place else None
         for i in np.flatnonzero(recheck):
-            hit[i] = _face_at(model, int(plane[i]), crossing[i], tolerance) >= 0
+            if in_place:
+                there = _face_in_place(model, int(plane[i]), crossing[i], side[i], tolerance)
+            else:
+                there = _face_at(model, int(plane[i]), crossing[i], tolerance)
+            hit[i] = there >= 0
         left = np.flatnonzero(past & ~hit)
         if len(left):
             crossed = _crossed_edge(
@@ -2294,9 +2312,10 @@ class EdgeDiffraction:
         (:func:`_clear_along`). A leg that reflects is unfolded from the edge it touches
         (from the first of two): the ray heads for the image of the leg's other end, hits
         a face of the plane next to the edge first, then one of each plane in turn, and
-        sees that end from the last (:func:`_reflect_all`); at the plane next to the edge
-        the edge's point itself is tried where the ray's start does not stand for it, as
-        :meth:`_combos` does. Also (n, k + 1, m, 3) the points the rays hit the planes at
+        sees that end from the last (:func:`_reflect_all`; with edge_paths, a face of any
+        plane in each plane's place that the ray reflects off); at the plane next to the
+        edge the edge's point itself is tried where the ray's start does not stand for
+        it, as :meth:`_combos` does. Also (n, k + 1, m, 3) the points the rays hit the planes at
         and (n, k + 1, m) the faces they hit, in the order of ``planes``, -1 where none."""
         model, holding = self.model, self.holding
         tolerance, offset = _TOLERANCE * self.size, self.offset
@@ -2365,8 +2384,10 @@ class EdgeDiffraction:
                     begin[level], ahead[level], _ = self._ray_starts(
                         edge[at], t[at, j], points[at, j + 1], at_corners=False
                     )
+            # With edge_paths the planes go by place (_reflect_all).
+            by_place = tolerance if self.edge_paths else None
             hit, met, face = _reflect_all(
-                model, begin, images, through, target, holding[edge[rows]]
+                model, begin, images, through, target, holding[edge[rows]], by_place
             )
             hit = self._face_from_point(
                 hit,
@@ -2379,6 +2400,7 @@ class EdgeDiffraction:
                 images[:, 0],
                 ahead,
                 tolerance,
+                in_place=self.edge_paths,
             )
             ok[rows] = hit
             where[rows[:, None], leg, order[rows]] = met
@@ -5413,6 +5435,67 @@ def _planes_holding(model: TraceModel, edges: Edges, tolerance: float) -> np.nda
     return out
 
 
+def _screen_frames(edges: Edges) -> Edges:
+    """``edges``, with the frame of each edge open all round (``wedge`` 2: the free edge
+    of a face, or of two faces drawn back to back) turned over where its normal's first
+    component of at least 1e-6 is negative: its normal the other way, and face 0 and
+    face n swapped with their planes and reflection factors. The angles round such an
+    edge then do not depend on which way its face was drawn, nor on whether it was
+    drawn once or as two faces back to back (a frame and its mirror image give the same
+    paths only to rounding). Other edges are as they are."""
+    normal = edges.normal
+    first = np.argmax(np.abs(normal) >= 1e-6, axis=1)
+    turn = np.isclose(edges.wedge, 2.0, rtol=0.0, atol=1e-9)
+    turn &= normal[np.arange(len(normal)), first] < 0.0
+    if not turn.any():
+        return edges
+    return dataclasses.replace(
+        edges,
+        normal=np.where(turn[:, None], -normal, normal),
+        face=np.where(turn[:, None], edges.face[:, ::-1], edges.face),
+        plane=np.where(turn[:, None], edges.plane[:, ::-1], edges.plane),
+        reflection=np.where(turn[:, None, None], edges.reflection[:, ::-1], edges.reflection),
+    )
+
+
+def _facing(model, faces: np.ndarray, side: np.ndarray) -> np.ndarray:
+    """(n,) whether a path from the side of each face's plane where ``side`` (n, 3) lies
+    (the image of the source it comes from) reflects off each of ``faces`` (n,): that
+    is the face's front (or ``side`` lies on its plane), or the face has a room on both
+    sides (:attr:`~acoustic_spaces.engine.model.TraceModel.face_two_sided`)."""
+    plane = model.face_plane[faces]
+    height = np.einsum("ij,ij->i", model.plane_normal[plane], side) - model.plane_offset[plane]
+    return model.face_two_sided[faces] | (height >= 0.0)
+
+
+def _face_in_place(model: TraceModel, plane: int, point: np.ndarray, side: np.ndarray, tolerance):
+    """The first face in the place of ``plane`` (TraceModel.geometric_plane; its own
+    faces first) that ``point`` lies on (:func:`~acoustic_spaces.engine.early._faces_at`)
+    and that a path from the side of ``side`` reflects off (:func:`_facing`), or -1."""
+    geometric = model.geometric_plane
+    others = np.flatnonzero(geometric == geometric[plane])
+    for other in [plane, *others[others != plane].tolist()]:
+        faces = _faces_at(model, other, point, tolerance)
+        faces = faces[_facing(model, faces, np.broadcast_to(side, (len(faces), 3)))]
+        if len(faces):
+            return int(faces[0])
+    return -1
+
+
+def _in_places(model: TraceModel, planes: np.ndarray) -> np.ndarray:
+    """(n, k') the planes in the places (TraceModel.geometric_plane) of each row of
+    ``planes`` (n, k), padded with -1: each plane there once, in rising order."""
+    geometric = model.geometric_plane
+    rows = []
+    for row in np.asarray(planes, dtype=np.int64):
+        places = geometric[row[row >= 0]]
+        rows.append(np.flatnonzero(np.isin(geometric, places)))
+    out = np.full((len(rows), max([len(row) for row in rows] + [1])), -1, dtype=np.int64)
+    for i, row in enumerate(rows):
+        out[i, : len(row)] = row
+    return out
+
+
 def _first_solid(model: TraceModel, start, direction, length, ignore, through=None, beside=None):
     """How far along each ray from ``start`` the first face within ``length`` that is not
     an opening (nor one of ``through``, a mask over the faces, nor a face of one of the
@@ -5504,17 +5587,27 @@ def _reflect(model: TraceModel, start, image, plane, end, beside=None):
     return hit & (blocked < 0), where, np.where(hit, face, -1)
 
 
-def _reflect_all(model: TraceModel, start, images, planes, end, beside=None):
+def _reflect_all(model: TraceModel, start, images, planes, end, beside=None, tolerance=None):
     """:func:`_reflect` off several planes in turn: rays from ``start`` towards
     ``images[:, 0]`` that first hit a face of ``planes[:, 0]``, from there head for
     ``images[:, 1]`` and first hit a face of ``planes[:, 1]``, and so on (``planes``
     (n, m), padded with -1; ``images`` (n, m, 3): ``end`` mirrored in the ray's planes
     from its last back to that one), and see ``end`` from the last. On the way to the
     first plane they pass the faces of the other planes ``beside`` (n, k) lists for each
-    ray. Whether each ray does; the points (n, m, 3) it hits (at the plane it misses,
-    the point it left from; zero after that) and the faces (n, m) of those planes, -1
-    where none. With one plane, the operations of :func:`_reflect`."""
+    ray. Given ``tolerance``, the planes go by place (TraceModel.geometric_plane): on the
+    way to the first plane the rays pass none of the faces in its place, and a face hit
+    is one of a plane's where it is in the plane's place, whichever of the planes there
+    holds it, and the ray meets it from the front or it has a room on both sides; where
+    the face hit is one the ray meets from behind, the face at that point it meets from
+    the front, drawn back to back with it, is the one hit (:func:`_face_in_place`). The
+    way from the last plane on to ``end`` that lies in the plane of faces (both its ends
+    within ``tolerance`` of it) then runs along them and is not stopped by them, as
+    :func:`_clear_along` has it. Whether each ray does; the points (n, m, 3) it hits (at
+    the plane it misses, the point it left from; zero after that) and the faces (n, m)
+    of those planes, -1 where none. With one plane and no ``tolerance``, the operations
+    of :func:`_reflect`."""
     n, width = planes.shape
+    geometric = model.geometric_plane
     points = np.zeros((n, width, 3))
     faces = np.full((n, width), -1, dtype=np.int64)
     hit = np.ones(n, dtype=bool)
@@ -5530,9 +5623,30 @@ def _reflect_all(model: TraceModel, start, images, planes, end, beside=None):
         direction = delta / np.maximum(length, 1e-300)[:, None]
         passed = None
         if beside is not None and j == 0:
-            passed = np.where(beside[rows] == plane[:, None], -1, beside[rows])
+            near = beside[rows]
+            if tolerance is None:
+                place = near == plane[:, None]
+            else:
+                place = near >= 0
+                place &= geometric[np.maximum(near, 0)] == geometric[plane][:, None]
+            passed = np.where(place, -1, near)
         t, face = _first_solid(model, point[rows], direction, length, left[rows], beside=passed)
-        met = (face >= 0) & (model.face_plane[np.maximum(face, 0)] == plane)
+        safe = np.maximum(face, 0)
+        if tolerance is None:
+            met = (face >= 0) & (model.face_plane[safe] == plane)
+        else:
+            # A face in the plane's place, whichever of the planes there holds it, that
+            # the ray meets from the front (it comes from the side its image lies behind)
+            # or that has a room on both sides.
+            side = model.mirror(images[rows, j], plane)
+            there = (face >= 0) & (geometric[model.face_plane[safe]] == geometric[plane])
+            met = there & _facing(model, safe, side)
+            # Of two faces drawn back to back the ray may hit the one it meets from
+            # behind first: the other one reflects it.
+            at = point[rows] + direction * t[:, None]
+            for i in np.flatnonzero(there & ~met):
+                face[i] = _face_in_place(model, int(plane[i]), at[i], side[i], tolerance)
+                met[i] = face[i] >= 0
         point[rows] = point[rows] + direction * np.where(met, t, 0.0)[:, None]
         points[rows, j] = point[rows]
         faces[rows, j] = np.where(met, face, -1)
@@ -5541,8 +5655,26 @@ def _reflect_all(model: TraceModel, start, images, planes, end, beside=None):
     delta = end[rows] - point[rows]
     length = np.linalg.norm(delta, axis=1)
     direction = delta / np.maximum(length, 1e-300)[:, None]
-    _, blocked = _first_solid(model, point[rows], direction, length * (1.0 - 1e-9), left[rows])
-    hit[rows] = blocked < 0
+    if tolerance is None:
+        _, blocked = _first_solid(model, point[rows], direction, length * (1.0 - 1e-9), left[rows])
+        hit[rows] = blocked < 0
+        return hit, points, faces
+    normal, offset = model.plane_normal, model.plane_offset
+    along = np.abs(products.product(point[rows], normal.T) - offset) <= tolerance
+    along &= np.abs(products.product(end[rows], normal.T) - offset) <= tolerance
+    kinds, which = np.unique(along, axis=0, return_inverse=True)
+    for i, kind in enumerate(kinds):
+        part = np.flatnonzero(which.ravel() == i)
+        through = kind[model.face_plane] if kind.any() else None
+        _, blocked = _first_solid(
+            model,
+            point[rows[part]],
+            direction[part],
+            length[part] * (1.0 - 1e-9),
+            left[rows[part]],
+            through,
+        )
+        hit[rows[part]] = blocked < 0
     return hit, points, faces
 
 
