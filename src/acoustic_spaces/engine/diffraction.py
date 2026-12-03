@@ -3846,12 +3846,12 @@ class EdgeDiffraction:
             reach2 = _fade_reach(r0 + r1, r2, sin2, self.k_min)
             d12 = d1 if planes is None else _turned(model, d1, between)
             past1, past2 = self._goes_past(e1, d21), self._goes_past(e2, d12)
-            for t, e, reach, fades in ((t1, e1, reach1, past1), (t2, e2, reach2, past2)):
+            for t, e, reach, past in ((t1, e1, reach1, past1), (t2, e2, reach2, past2)):
                 length = edges.length[e]
                 ok &= (
                     ((t >= 0.0) & (t <= length))
-                    | (fades[:, 0] & (t < 0.0) & (t >= -reach))
-                    | (fades[:, 1] & (t > length) & (t <= length + reach))
+                    | (past[:, 0] & (t < 0.0) & (t >= -reach))
+                    | (past[:, 1] & (t > length) & (t <= length + reach))
                 )
         # Along the plane of a screen (an edge open over 2 pi, its two faces in one plane)
         # the edge's wave on one face is the negative of that on the other. Where the path
@@ -3942,12 +3942,13 @@ class EdgeDiffraction:
         """(C, 2) whether, with edge_paths, paths over two edges go on past each end of
         ``edge`` (C,) and fade out there (:meth:`_pair_geometry`, :meth:`_pair_waves`),
         the path's other edge running along ``other`` (C, 3) as ``edge`` sees it (through
-        the planes between): at an end where they fade (two_fade), but not at a corner
-        where ``edge`` crosses the other edge of the path more than the edge it meets
-        there does (:func:`_crosses_more`), as an upright screen end does for a path over
-        a top and then that end: no such path is past that end, and on the end itself
-        none is there. The edge that crosses the path's other edge less (the screen's top)
-        keeps them; where the two cross it alike, both do.
+        the planes between): at a thin screen's end that fades (two_fade; at a solid's end
+        they fade but stop, :meth:`_pair_waves`), but not at a corner where ``edge``
+        crosses the other edge of the path more than the edge it meets there does
+        (:func:`_crosses_more`), as an upright screen end does for a path over a top and
+        then that end: no such path is past that end, and on the end itself none is there.
+        The edge that crosses the path's other edge less (the screen's top) keeps them;
+        where the two cross it alike, both do.
 
         The rule depends on the corner and the path's two edges only, so it is the same
         however the scene is turned. Its reach: it changes over where the two edges at
