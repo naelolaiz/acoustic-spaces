@@ -789,7 +789,8 @@ def thin_ends(model: TraceModel, edges: Edges) -> np.ndarray:
     one edge fades there (and, with the edge diffraction's ``edge_paths``, fade out past
     it as that path does). At a solid's end (a box's corner, where three edges meet) the
     paths over one edge fade too (:func:`end_fades`), but those over two stop at the
-    end as on an endless edge, on the end itself whole."""
+    end: as on an endless edge, on the end itself whole, or with ``edge_paths`` fading
+    near it as the paths over one edge do, to half on the end itself."""
     count = len(edges)
     if count == 0:
         return np.zeros((0, 2), dtype=bool)
@@ -1525,8 +1526,8 @@ class EdgeDiffraction:
             self.edges.fade, self.edges.corner, self.edges.closed = end_fades(model, self.edges)
         self.fades, self.closed = self.edges.fade, self.edges.closed
         #: (E, 2) the ends that fade where paths over two edges count by half on the end
-        #: itself, and with edge_paths fade out near it (thin_ends): a thin screen's, not
-        #: a solid's.
+        #: itself, and with edge_paths go on past it (thin_ends): a thin screen's, not a
+        #: solid's. With edge_paths those paths fade near every end in fades.
         self.two_fade = (self.fades > 0.0) & thin_ends(model, self.edges)
         #: (P,) with edge_paths, whether some edge stands on each plane
         #: (:func:`_standing_planes`, :meth:`_standing_after`); None without.
@@ -4335,17 +4336,19 @@ class EdgeDiffraction:
             share = times[rows, None] * np.abs(takes - hidden[rows, None])
             shares.append((rows, np.where(on, share, 0.5)[:, :, None, None]))
         if lines is not None:
-            # With edge_paths it fades out past such an end too, as a path over one edge
-            # does: near the end, and past it within the reach of its fade
-            # (_pair_geometry), the edge gives the share of the path that it covers
-            # (along_edge), each of its four terms its own part, by its boundary, with
-            # the edge's distance parameter, which on the other edge's boundary is that
-            # of the path over this edge alone, so that the two fade alike. On the end
-            # itself the half above stays. At a corner's end past which no such path goes
-            # on (_goes_past) the end takes twice its part off: the share falls from the
-            # whole, well inside the edge, to nothing on the end itself, where the path is
-            # left out, as it is past it. At a solid's end the path counts whole and
-            # stops there.
+            # With edge_paths it fades at every end where a path over one edge fades
+            # (end_fades), as that path does: near the end, and past a thin screen's end
+            # within the reach of its fade (_pair_geometry), the edge gives the share of
+            # the path that it covers (along_edge), each of its four terms its own part,
+            # by its boundary, with the edge's distance parameter, which on the other
+            # edge's boundary is that of the path over this edge alone, so that the two
+            # fade alike: where a reflection next to the other edge leaves its face, the
+            # path over both takes over the path over this edge alone with its share. On
+            # a thin screen's end itself the half above stays. At a corner's end past
+            # which no such path goes on (_goes_past) the end takes twice its part off:
+            # the share falls from the whole, well inside the edge, to nothing on the end
+            # itself, where the path is left out, as it is past it. At a solid's end the
+            # share falls to half on the end itself, and past it the path is not there.
             edges_of_way = (
                 (at_end[0][0], lines[0], e1, n1, phi_21, phi_s1, kl1, sin1),
                 (at_end[1][0], lines[1], e2, n2, phi_r2, phi_12, kl2, sin2),
@@ -4353,18 +4356,20 @@ class EdgeDiffraction:
             for at, (half, (t, t_line, reach, past), e, n, phi, phi_before, kl, sin) in enumerate(
                 edges_of_way
             ):
-                fades, length = self.two_fade[e], edges.length[e]
+                fades, length = self.fades[e] > 0.0, edges.length[e]
                 near = (fades[:, 0] & (t < reach)) | (fades[:, 1] & (length - t < reach))
                 fading = np.flatnonzero(near & ~half)
                 if not len(fading):
                     continue
                 scale = sin[fading, None, None] ** 2 * k / np.sqrt(np.pi * kl[fading])
                 eps = _term_angles(n[fading], phi[fading], phi_before[fading])
+                # The thin screens' ends past which no path over two edges goes on.
+                twice = self.two_fade[e[fading]] & ~past[fading]
                 along = along_edge(
                     t_line[fading],
                     length[fading],
                     scale,
-                    np.where(past[fading], 1.0, 2.0) * fades[fading],
+                    np.where(twice, 2.0, 1.0) * fades[fading],
                     reach[fading],
                     closed=self.closed[e[fading]],
                     alone=np.repeat(fades[fading][:, None, :], 4, axis=1),

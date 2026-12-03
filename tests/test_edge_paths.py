@@ -740,14 +740,14 @@ def test_the_fade_s_paths_over_two_edges_without_planes_are_the_edge_diffraction
     np.testing.assert_allclose(row, expected, rtol=0.0, atol=6e-5)
 
 
-def _garden_scene(mode: str) -> Scene:
-    """The street example's car at x = -41.61 m and the listener in the garden, the paths
-    over edges in ``mode``."""
+def _garden_scene(mode: str, x: float = -41.61) -> Scene:
+    """The street example's car at x = ``x`` m (-41.61 m unless given) and the listener in
+    the garden, the paths over edges in ``mode``."""
     scene = Scene.from_yaml(EXAMPLES / "street" / "scene.yaml")
     simulation = scene.simulation
     early = simulation.early.model_copy(update={"diffraction": mode})
     car = next(s for s in scene.sources if s.name == "car")
-    car = car.model_copy(update={"position": (-41.61, -2.0, 0.05), "trajectory": None})
+    car = car.model_copy(update={"position": (x, -2.0, 0.05), "trajectory": None})
     garden = [item for item in scene.listeners if item.name == "garden"]
     return scene.model_copy(
         update={
@@ -2909,6 +2909,43 @@ def test_with_edge_paths_a_path_over_crossed_edges_takes_the_jump_of_the_one_ove
     np.testing.assert_allclose(step, 0.0, atol=1e-3)
     for x in (boundary - h, boundary + h):
         np.testing.assert_allclose(levels[x, True], levels[x, False], rtol=0.0, atol=0.01)
+
+
+def _garden_waves(x: float) -> dict:
+    """The street example's car at x = ``x`` m heard in the garden (:func:`_garden_scene`,
+    first_order), with the switch on (EarlyStage._edge_paths): the pressure of each path
+    at the frequencies of the 63 Hz band, with the phase of its length, by its first
+    edge, its faces and its length in whole 2 m (the paths alike in all three added)."""
+    room = Room.from_scene(_garden_scene("first_order", x))
+    room.scene.simulation.early._edge_paths = True
+    paths = early_paths(room, threads=1)
+    frequencies, _ = band_frequencies(bands="octave")
+    k = 2.0 * np.pi * frequencies[0] / room.speed_of_sound()  # (M,)
+    waves: dict = {}
+    for i, faces in enumerate(paths.faces):
+        length = float(paths.distance_m[i])
+        key = (int(paths.edge[i]), tuple(int(face) for face in faces), round(length / 2.0))
+        wave = np.sqrt(paths.energy[i, 0]) * paths.spectrum[i, 0] * np.exp(-1j * k * length)
+        waves[key] = waves.get(key, 0.0) + wave
+    return waves
+
+
+def test_with_edge_paths_a_path_over_two_edges_fades_near_a_solid_s_end_as_over_one() -> None:
+    """The street example's car crossing x = -43.33333356 m, heard in the garden
+    (first_order), with the switch on (EarlyStage._edge_paths): there the path off the
+    offices' façade (face 28) and over a house's upright corner (edge 16) leaves the
+    façade at its end (edge 10), and the path over the two edges, D(10, 16), takes it
+    over. Both touch edge 16 7.8 m below its top, a solid's end that the paths over one
+    edge fade at (end_fades), within the reach of that fade at 63 Hz: the path over two
+    edges fades there as the path over one edge does, so that its jump is that path's,
+    within 2e-3 of it at each frequency of the 63 Hz band (with the paths over two edges
+    fading at thin screens' ends only, it was 0.93 of it there)."""
+    boundary, h = -43.33333356, 1e-6
+    before, after = _garden_waves(boundary - h), _garden_waves(boundary + h)
+    single, double = (16, (28,), 38), (10, (), 38)
+    assert single not in before and single in after
+    jump = after[double] - before[double]
+    np.testing.assert_allclose(jump, -after[single], rtol=2e-3, atol=0.0)
 
 
 def _crossed_pair(folder: Path, x: float, mode: str, swapped: bool) -> np.ndarray:
