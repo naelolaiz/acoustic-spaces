@@ -132,7 +132,7 @@ from acoustic_spaces.engine.diffraction import (
     MIN_RELATIVE_ENERGY,
     EdgeDiffraction,
     _clear,
-    _facing,
+    _face_in_place,
     _first_solid,
     _image_sources,
     _in_front_of_faces,
@@ -141,6 +141,7 @@ from acoustic_spaces.engine.diffraction import (
     _past_face,
     _planes_hit,
     _reach,
+    _reflects_off,
     _sequences,
     _subset,
     _waves,
@@ -413,7 +414,7 @@ class EdgeFade:
             # of them): of the sequences with one image only one is tried here.
             # The path comes from the side of the source's image in the planes before.
             side = chain[j - 1][rows]
-            on = (hit >= 0) & ~model.transparent[safe] & _facing(model, safe, side)
+            on = (hit >= 0) & ~model.transparent[safe] & _reflects_off(model, safe, side)
             on &= model.geometric_plane[model.face_plane[safe]] == model.geometric_plane[plane]
             # Another face right there, or one in a place whose faces do not all lie in
             # its planes, which the ray may pass short of.
@@ -730,14 +731,9 @@ class EdgeFade:
 
     def _reflecting_face(self, plane: int, point: np.ndarray, side: np.ndarray) -> int:
         """The first face in the place of ``plane`` (its own faces first) that ``point``
-        lies on (:func:`~acoustic_spaces.engine.early._faces_at`) and that a path from
-        the side of ``side`` reflects off (:func:`_facing`), or -1."""
-        for other in self._in_place(plane).tolist():
-            faces = _faces_at(self.model, other, point, self.tolerance)
-            faces = faces[_facing(self.model, faces, np.broadcast_to(side, (len(faces), 3)))]
-            if len(faces):
-                return int(faces[0])
-        return -1
+        lies on and that a path from the side of ``side`` reflects off, or -1
+        (:func:`~acoustic_spaces.engine.diffraction._face_in_place`)."""
+        return _face_in_place(self.model, plane, point, side, self.tolerance)
 
     def _geometric(self, planes: np.ndarray) -> np.ndarray:
         """The geometric plane of each of ``planes`` (-1 for -1)."""
@@ -819,7 +815,7 @@ class EdgeFade:
     def _stands(self, edge: np.ndarray, plane: np.ndarray) -> np.ndarray:
         """Whether ``edge`` stands on ``plane``: an end of it lies on a face in the
         plane's place (its sides included) that faces the edge or has a room on both
-        sides (:func:`_facing`), not just in the plane (a wall as high as a roof
+        sides (:func:`_reflects_off`), not just in the plane (a wall as high as a roof
         elsewhere), the plane goes on round that end on the edge's open side (not a
         building's corner under the corner of its roof), and the edge leaves it."""
         edges, model = self.edges, self.model
@@ -843,7 +839,7 @@ class EdgeFade:
                         for other in self._in_place(int(plane[i])).tolist()
                     ]
                 )
-                faces = faces[_facing(model, faces, np.broadcast_to(far, (len(faces), 3)))]
+                faces = faces[_reflects_off(model, faces, np.broadcast_to(far, (len(faces), 3)))]
                 # The plane goes on round the end on the edge's open side.
                 way = self._bisector[edge[i]]
                 way = way - (normal[i] @ way) * normal[i]
@@ -3392,7 +3388,7 @@ class EdgeFade:
 
         faces = np.flatnonzero(np.isin(model.face_plane, self._in_place(plane)))
         faces = faces[~model.transparent[faces]]
-        faces = faces[_facing(model, faces, np.broadcast_to(before, (len(faces), 3)))]
+        faces = faces[_reflects_off(model, faces, np.broadcast_to(before, (len(faces), 3)))]
         triangles, sides = self._held(plane, faces, before)
         held = _visible(
             local(triangles)[..., :2],
@@ -3619,7 +3615,7 @@ class EdgeFade:
             crossed &= np.abs(hq) > self.tolerance
             for i in np.flatnonzero(crossed).tolist():
                 faces = solid[near & (place == planes[i])]
-                faces = faces[_facing(model, faces, np.broadcast_to(p, (len(faces), 3)))]
+                faces = faces[_reflects_off(model, faces, np.broadcast_to(p, (len(faces), 3)))]
                 if len(faces) == 0:
                     continue
                 at = p + hp[i] / (hp[i] - hq[i]) * (q - p)
@@ -5219,12 +5215,12 @@ def _towards(model, point, image, planes, fallback) -> tuple[np.ndarray, np.ndar
 
 def _nearest_face(model, planes: np.ndarray, point: np.ndarray, side: np.ndarray) -> int:
     """The face of ``planes`` (the planes in one place) nearest to ``point`` there that a
-    path from the side of ``side`` reflects off (:func:`_facing`): the one ``point``
+    path from the side of ``side`` reflects off (:func:`_reflects_off`): the one ``point``
     lies least far outside of (by its distance beyond the triangle's sides). Openings
     are holes: one is taken only where the place has no other such face, and a face
     the path meets from behind only where it has none it meets from the front."""
     there = np.flatnonzero(np.isin(model.face_plane, planes))
-    facing = _facing(model, there, np.broadcast_to(side, (len(there), 3)))
+    facing = _reflects_off(model, there, np.broadcast_to(side, (len(there), 3)))
     solid = ~model.transparent[there]
     for keep in (facing & solid, facing, solid, np.ones(len(there), dtype=bool)):
         candidates = there[keep]

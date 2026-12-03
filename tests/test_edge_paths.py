@@ -52,6 +52,7 @@ from acoustic_spaces.engine.diffraction import (
     _LEFT_OUT,
     _NOT_THERE,
     EdgeDiffraction,
+    _clear,
     _face_in_place,
     _in_places,
     _screen_frames,
@@ -4160,12 +4161,13 @@ def test_with_edge_paths_a_path_over_one_edge_from_its_key_reflects_where_the_li
     )
 
 
-def _stepped_model(folder: Path) -> TraceModel:
-    """The model of a room 3 m high whose plan steps once: 7 x 5 m, and beside it 7 x
-    4.5 m 3 m further along, the two open to each other from x = 3 to 7 m. The plane y =
-    5 m holds two of its walls, which face opposite ways (from x = 0 to 3 m, with its
-    room on the side y < 5 m, and from x = 7 to 10 m, with its room on the side y > 5
-    m), and a panel 2 m high standing free in the opening (from x = 3.5 to 6.5 m)."""
+def _stepped_room(folder: Path, extra: list, source, listener, **early) -> Room:
+    """A room 3 m high whose plan steps once: 7 x 5 m, and beside it 7 x 4.5 m 3 m
+    further along, the two open to each other from x = 3 to 7 m. The plane y = 5 m holds
+    two of its walls, which face opposite ways (from x = 0 to 3 m, with its room on the
+    side y < 5 m, and from x = 7 to 10 m, with its room on the side y > 5 m). ``extra``:
+    the faces it has besides (each a list of its corners); ``early``: the early stage's
+    settings."""
     plan = [(0, 0), (7, 0), (7, 5), (10, 5), (10, 9.5), (3, 9.5), (3, 5), (0, 5)]
     quads = [
         [(x0, y0, 0), (x1, y1, 0), (x1, y1, 3), (x0, y0, 3)]
@@ -4174,25 +4176,37 @@ def _stepped_model(folder: Path) -> TraceModel:
     for z in (0, 3):
         for x0, y0, x1, y1 in ((0, 0, 7, 5), (3, 5, 10, 9.5)):
             quads.append([(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)])
-    quads.append([(3.5, 5, 0), (6.5, 5, 0), (6.5, 5, 2), (3.5, 5, 2)])
+    quads += extra
     lines = []
     for n, quad in enumerate(quads):
         lines += [f"v {x} {y} {z}" for x, y, z in quad]
         lines.append("f " + " ".join(str(4 * n + i + 1) for i in range(4)))
-    obj = folder / "stepped.obj"
+    obj = folder / f"stepped_{extra[0][0][0]:g}.obj"
     obj.write_text("\n".join(lines) + "\n")
-    room = Room.from_scene(
+    return Room.from_scene(
         Scene.model_validate(
             {
                 "geometry": {"file": str(obj)},
                 "materials": {"wall": {"absorption": [0.1] * 8, "scattering": 0.0}},
                 "default_material": "wall",
-                "sources": [{"name": "s", "position": [5.5, 4.0, 1.0]}],
-                "listeners": [{"name": "l", "position": [5.0, 7.0, 1.0]}],
+                "sources": [{"name": "s", "position": list(source)}],
+                "listeners": [{"name": "l", "position": list(listener)}],
+                "simulation": {
+                    "seed": 1,
+                    "ir_length_s": 0.3,
+                    "scattering": {"from_size": False},
+                    "early": early,
+                },
             }
         )
     )
-    return TraceModel.from_room(room)
+
+
+def _stepped_model(folder: Path) -> TraceModel:
+    """The model of :func:`_stepped_room` with a panel 2 m high standing free in the
+    opening, in the plane y = 5 m (from x = 3.5 to 6.5 m)."""
+    panel = [(3.5, 5, 0), (6.5, 5, 0), (6.5, 5, 2), (3.5, 5, 2)]
+    return TraceModel.from_room(_stepped_room(folder, [panel], (5.5, 4.0, 1.0), (5.0, 7.0, 1.0)))
 
 
 def test_with_edge_paths_a_reflection_is_on_a_face_of_any_plane_in_its_place(
@@ -4203,8 +4217,8 @@ def test_with_edge_paths_a_reflection_is_on_a_face_of_any_plane_in_its_place(
     (_stepped_model). With the switch on (EarlyStage._edge_paths) a path over edges that
     reflects off either is on a face of any plane in that place that it meets from the
     front, or that has a room on both sides (_face_in_place), whichever of the two
-    planes it is written with; the planes that hold an edge are all the planes in their
-    places (_in_places)."""
+    planes it is written with. The planes in the places of a row of planes are all the
+    planes there (_in_places)."""
     model = _stepped_model(tmp_path)
     planes = np.flatnonzero(
         (np.abs(model.plane_normal[:, 1]) > 0.999) & np.isclose(np.abs(model.plane_offset), 5.0)
@@ -4232,6 +4246,155 @@ def test_with_edge_paths_a_reflection_is_on_a_face_of_any_plane_in_its_place(
         panel = face(plane, 5.0, 1.0, 3.0)
         assert model.face_two_sided[panel] and face(plane, 5.0, 1.0, 7.0) == panel
         assert face(plane, 3.2, 1.0, 3.0) == -1
+
+
+def test_with_edge_paths_the_planes_that_hold_an_edge_go_by_place_less_its_own_faces(
+    tmp_path: Path,
+) -> None:
+    """With the switch on (EarlyStage._edge_paths) the rays from an edge pass the faces
+    of the planes in the places of the planes that hold it (_places_holding). The free
+    panel of _stepped_model lies in one of the two planes y = 5 m, with the wall that
+    faces the other way from x = 7 to 10 m: the rays from its top pass the walls in that
+    place, but not the panel itself, whose faces follow the planes as -2 - face. A ray
+    across the plane through the panel is stopped, and one through either wall is not
+    (_clear). With an edge's own planes passed whole, the rays from it crossed its own
+    faces: in the Z room (_z_room) turned by 30 degrees, with the source in the plane
+    in the opening beside the panel, the level at 250 Hz was 0.3 dB higher (-15.06 dB
+    for -15.37 dB)."""
+    model = _stepped_model(tmp_path)
+    diffraction = EdgeDiffraction(
+        model, np.array([5.5, 4.0, 1.0]), speed_of_sound=343.0, air=np.zeros(8), edge_paths=True
+    )
+    edges = diffraction.edges
+    planes = np.flatnonzero(
+        (np.abs(model.plane_normal[:, 1]) > 0.999) & np.isclose(np.abs(model.plane_offset), 5.0)
+    )
+    panel = np.flatnonzero(model.face_two_sided)
+    assert len(panel) == 2 and np.isin(model.face_plane[panel], planes).all()
+    (top,) = np.flatnonzero(np.isclose(edges.start[:, 2], 2.0) & np.isclose(edges.end[:, 2], 2.0))
+    row = diffraction.holding[top]
+    np.testing.assert_array_equal(np.sort(row[row >= 0]), planes)
+    np.testing.assert_array_equal(np.sort(-2 - row[row < -1]), panel)
+    start = np.array([[5.0, 4.9, 1.0], [1.5, 4.9, 1.5], [8.5, 4.9, 1.5]])
+    end = start + [0.0, 0.2, 0.0]
+    beside = np.repeat(row[None], len(start), axis=0)
+    np.testing.assert_array_equal(_clear(model, start, end, beside=beside), [False, True, True])
+
+
+def test_with_edge_paths_no_path_goes_round_the_end_of_a_screen_that_meets_a_wall(
+    tmp_path: Path,
+) -> None:
+    """A screen 2 m high across the first part of _stepped_room (x = 1.5 m, from y = 2
+    m to the wall y = 5 m, whose plane holds a wall facing the other way elsewhere) is
+    closed where it meets the wall: no path over the edge at that end. With the switch
+    on (EarlyStage._edge_paths) the planes that hold that edge go by place
+    (_places_holding), and leave out the plane of the wall it meets, as _planes_holding
+    does, while the other plane in its place holds it: when they did not, rays from the
+    edge passed the wall, and 65 early paths for 41 went round the end through it
+    (-15.95 dB for -20.52 dB at 63 Hz)."""
+    screen = [(1.5, 2, 0), (1.5, 5, 0), (1.5, 5, 2), (1.5, 2, 2)]
+    room = _stepped_room(
+        tmp_path,
+        [screen],
+        (0.5, 4.2, 1.0),
+        (2.5, 4.3, 1.1),
+        method="image_sources",
+        max_order=1,
+        diffraction="first_order",
+    )
+    room.scene.simulation.early._edge_paths = True
+    model = TraceModel.from_room(room)
+    diffraction = EdgeDiffraction(
+        model, np.array([0.5, 4.2, 1.0]), speed_of_sound=343.0, air=np.zeros(8), edge_paths=True
+    )
+    edges = diffraction.edges
+    (end,) = np.flatnonzero(
+        np.isclose(edges.start[:, :2], [1.5, 5.0]).all(axis=1)
+        & np.isclose(edges.end[:, :2], [1.5, 5.0]).all(axis=1)
+    )
+    planes = np.flatnonzero(
+        (np.abs(model.plane_normal[:, 1]) > 0.999) & np.isclose(np.abs(model.plane_offset), 5.0)
+    )
+    # The plane of the wall the screen meets: the one with the face above the screen.
+    above, front = np.array([1.5, 5.0, 2.5]), np.array([1.5, 4.0, 2.5])
+    wall = model.face_plane[_face_in_place(model, int(planes[0]), above, front, 1e-9)]
+    row = diffraction.holding[end]
+    np.testing.assert_array_equal(row[row >= 0], planes[planes != wall])
+    paths = early_paths(room, threads=1)
+    assert len(paths.order) == 41
+    assert end not in paths.edge
+
+
+def _z_room(folder: Path, source, listener) -> Room:
+    """A Z-shaped room 3 m high: 5 x 6 m, and beside it 6 x 5 m from y = 4 to 9 m, the
+    two open to each other from y = 4 to 6 m. The plane x = 5 m holds two of its walls,
+    which face opposite ways (from y = 0 to 4 m, with its room on the side x < 5 m, and
+    from y = 6 to 9 m, with its room on the side x > 5 m), and a panel 2 m high standing
+    free in the opening (from y = 4.5 to 5.5 m), drawn first. Second-order diffraction,
+    image sources to the second order and the switch on (EarlyStage._edge_paths)."""
+    plan = [(0, 0), (5, 0), (5, 4), (11, 4), (11, 9), (5, 9), (5, 6), (0, 6)]
+    quads = [[(5, 4.5, 0), (5, 5.5, 0), (5, 5.5, 2), (5, 4.5, 2)]]
+    quads += [
+        [(x0, y0, 0), (x1, y1, 0), (x1, y1, 3), (x0, y0, 3)]
+        for (x0, y0), (x1, y1) in zip(plan, plan[1:] + plan[:1], strict=True)
+    ]
+    for z in (0, 3):
+        for x0, y0, x1, y1 in ((0, 0, 5, 6), (5, 4, 11, 9)):
+            quads.append([(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)])
+    lines = []
+    for quad in quads:
+        lines += [f"v {x} {y} {z}" for x, y, z in quad]
+        lines.append("f -4 -3 -2 -1")
+    obj = folder / "z.obj"
+    obj.write_text("\n".join(lines) + "\n")
+    room = Room.from_scene(
+        Scene.model_validate(
+            {
+                "geometry": {"file": str(obj)},
+                "materials": {"wall": {"absorption": [0.1] * 8, "scattering": 0.0}},
+                "default_material": "wall",
+                "sources": [{"name": "s", "position": list(source)}],
+                "listeners": [{"name": "l", "position": list(listener)}],
+                "simulation": {
+                    "seed": 1,
+                    "ir_length_s": 0.3,
+                    "scattering": {"from_size": False},
+                    "early": {
+                        "method": "image_sources",
+                        "max_order": 2,
+                        "diffraction": "second_order",
+                    },
+                },
+            }
+        )
+    )
+    room.scene.simulation.early._edge_paths = True
+    return room
+
+
+def test_with_edge_paths_a_way_along_a_panel_in_line_with_two_walls_is_there_both_ways(
+    tmp_path: Path,
+) -> None:
+    """In the Z room (_z_room) with the source and the listener in the plane of its
+    walls and panel, at either end: with the switch on (EarlyStage._edge_paths) the
+    paths are the same both ways round, and so is the level from 250 Hz up. A way over
+    the corners at the two walls' ends with a reflection off the floor between them runs
+    along the panel: the way from one corner to the floor passed the panel (the rays
+    from an edge pass the planes that hold it, by place), and the way on from the floor
+    to the other corner did not (it does now: _reflect_all's ``after``), so that such
+    ways were there one way round only (0.29 dB from 250 Hz up). Below, the two paths
+    over one corner and off one wall, with the source or the listener on the corner's
+    face, are not the same both ways round, as without the switch (0.39 dB at 63 Hz and
+    1.29 dB at 125 Hz; without it 0.91 and 0.31 dB)."""
+    source, listener = (5.0, 0.8, 1.0), (5.0, 8.2, 1.5)
+    ways = [
+        early_paths(_z_room(tmp_path, a, b), threads=1)
+        for a, b in ((source, listener), (listener, source))
+    ]
+    there, back = (np.sort(np.round(paths.distance_m, 9)) for paths in ways)
+    np.testing.assert_array_equal(there, back)
+    levels = [10.0 * np.log10(total_energy(paths)) for paths in ways]
+    np.testing.assert_allclose(levels[0][2:], levels[1][2:], atol=0.01)
 
 
 def _free_panel_room(folder: Path, turn: float) -> Room:
