@@ -5804,12 +5804,16 @@ def _reflect_all(
     left from; zero after that) and the faces (n, m) of those planes, -1 where none.
     With one plane and no ``tolerance``, the operations of :func:`_reflect`.
 
-    Also given ``tolerance``, a ray whose line meets the plane it heads for (from
-    farther than the tolerance) at a point within the tolerance of a plane in another
-    place (where a wall meets the ground, or along a plane both the ray's start and that
-    point lie in) reflects at that point, on the face there that :func:`_face_in_place`
-    takes, if the way to it is clear, passing the faces of the planes both its ends lie
-    in: there the face the ray hits first is decided by how the coordinates round.
+    Also given ``tolerance`` and ``through`` (the lower paths of the closure, taken
+    through an edge, EdgeFade._closure_column), a ray whose line meets the plane it heads
+    for (from farther than the tolerance) at a point within the tolerance of a plane in
+    another place (where a wall meets the ground, or along a plane both the ray's start
+    and that point lie in) reflects at that point, on the face there that
+    :func:`_face_in_place` takes, if the way to it is clear, passing the faces of the
+    planes both its ends lie in: there the face the ray hits first is decided by how the
+    coordinates round. Other rays reflect only where they hit a face: by that rule a ray
+    at a block's corner would meet the plane of its top where the plane of its end is,
+    and take both reflections there, which no way round the block does.
 
     ``through`` (n, k), the planes whose faces every ray passes on its whole way (but
     for the faces in the place of the plane it heads for), padded with -1. ``past``,
@@ -5859,10 +5863,11 @@ def _reflect_all(
             )
             kept = np.zeros(len(rows), dtype=bool) if past is None else past[0][rows] == j
             taken = kept & crosses
-            # Where the line meets the plane within the tolerance of a plane in another
-            # place, the ray reflects there by that point.
+            # On the closure's lower paths (``through``), where the line meets the plane
+            # within the tolerance of a plane in another place, the ray reflects there by
+            # that point.
             junction = np.flatnonzero(crosses & ~kept)
-            if len(junction):
+            if len(junction) and through is not None:
                 lying = _lying_in(model, meeting[junction], tolerance)
                 lying &= geometric[None, :] != geometric[plane[junction]][:, None]
                 taken[junction] = lying.any(axis=1)

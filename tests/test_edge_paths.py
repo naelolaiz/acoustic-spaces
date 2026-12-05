@@ -1025,6 +1025,8 @@ def _carries(fade: EdgeFade, listener, x: int, way: tuple, a, b, found=True, pla
         ("roof", (-5.0, 0.0, 0.01), (5.0, 0.0, 0.01), True, True),
         ("roof", (-5.0, 0.0, 0.0), (5.0, 0.0, 0.0), True, False),
         ("roof", (1.0, 0.0, -1.0), (5.0, 0.0, 0.5), True, False),
+        ("top", (10.0, 0.0, 0.62), (20.0, 0.0, 1.2), True, False),
+        ("top", (10.0, 0.0, 0.6), (20.0, 0.0, 1.2), True, True),
     ],
     ids=[
         "near_its_boundary",
@@ -1037,6 +1039,8 @@ def _carries(fade: EdgeFade, listener, x: int, way: tuple, a, b, found=True, pla
         "just_over_the_roof",
         "in_line_with_the_roof",
         "inside_the_roof",
+        "on_its_line",
+        "2_cm_off_its_line",
     ],
 )
 def test_a_way_over_a_third_edge_carries_a_cut_near_the_boundary_where_that_edge_cuts_it(
@@ -1046,15 +1050,17 @@ def test_a_way_over_a_third_edge_carries_a_cut_near_the_boundary_where_that_edge
     middle leg of a path over two edges D (x the top and D over the roof's near edge E0 and
     far edge F, or x E0 and D over F and the top) carries D's cut (EdgeFade._carries) only
     where D is found, and x lies across D's way near the boundary where it cuts it: D's
-    points before and after x in x's open side, not both in the plane of one of x's faces;
+    points before and after x in x's open side, off x's line (farther from it than the
+    tolerance), not both in the plane of one of x's faces;
     the point where the shortest way between them touches x's line on x or past its end
     within its fade's reach; the point after x across x from the one before; and the wave
     within its transition zone at the lowest wave number (|F(X)| under
     edge_fade._CARRIER_NEAR). A way 2 cm under the top carries it, and so does one that runs
     from the top's height 1 km away to the ground 1 km on; one that passes 500 m over the
     top 1 km on is out of the transition zone, and one 5 m past the top's end is within the
-    reach of its fade, 20 m past it not. Taken the other way round (the source and the
-    listener swapped), each way carries the cut alike."""
+    reach of its fade, 20 m past it not. A way from a point on the top's line carries none,
+    and from 2 cm under it to the same point after it does. Taken the other way round (the
+    source and the listener swapped), each way carries the cut alike."""
     fade, (listener, *_) = closure_asked[(0.62, False)]
     edges = fade.edges
     e0, f, e = (_edge(edges, *at) for at in ((0.0, 0.0), (9.0, 0.0), (10.0, 0.62)))
@@ -1111,6 +1117,33 @@ def test_a_reflection_off_a_thin_screen_carries_a_cut_on_either_side(
     a, b = (a_x, 0.0, 1.0), (a_x, 0.0, 0.24)
     assert _carries(fade, listener, e, (e0, f), a, b, plane=plane)
     assert _carries(fade, listener, e, (f, e0), b, a, plane=plane)
+
+
+@pytest.mark.parametrize(
+    "b, face", [((5.0, 0.0, 5.05), "top"), ((-5.0, 0.0, -5.05), "front")], ids=["top", "front"]
+)
+def test_a_reflection_at_a_block_s_edge_carries_a_cut_of_the_face_in_its_plane(
+    closure_asked: dict, b, face: str
+) -> None:
+    """In the w scene with the screen's top at 0.62 m, the roof's near edge E0 (its top
+    face at z = 0 and its front face at x = 0) taking the place of a reflection of a path
+    over two edges, from (-1, 0, 1) to a point near the boundary of the reflection off
+    one of E0's faces (the top's at (5, 0, 5.05), the front's at (-5, 0, -5.05)): the way
+    carries the cut (EdgeFade._carries) where the reflection it takes the place of is off
+    that face's plane, and not where it is off the other face's, either way round. The
+    wave whose boundary E0 carries is the reflection off its face in the reflection's
+    plane."""
+    fade, (listener, *_) = closure_asked[(0.62, False)]
+    edges = fade.edges
+    e0, f, e = (_edge(edges, *at) for at in ((0.0, 0.0), (9.0, 0.0), (10.0, 0.62)))
+    planes = edges.plane[e0].tolist()
+    normals = np.abs(fade.model.plane_normal[planes])
+    by_face = {"top": planes[int(np.argmax(normals[:, 2]))]}
+    by_face["front"] = planes[int(np.argmax(normals[:, 0]))]
+    a = (-1.0, 0.0, 1.0)
+    for name, plane in by_face.items():
+        assert _carries(fade, listener, e0, (f, e), a, b, plane=plane) == (name == face)
+        assert _carries(fade, listener, e0, (e, f), b, a, plane=plane) == (name == face)
 
 
 def test_an_edge_in_line_with_a_way_has_both_its_ends_in_the_plane_of_one_of_its_faces(
@@ -1177,6 +1210,55 @@ def test_with_edge_paths_a_way_carries_a_cut_alike_with_the_source_and_the_liste
     assert len(both) > 1000
     assert forward[1] & both == swapped[1] & both
     assert len(forward[1] & both) > 100
+
+
+def test_with_edge_paths_the_paths_over_three_edges_found_one_way_round_only_give_nothing(
+    closure_asked: dict, monkeypatch
+) -> None:
+    """In the w scene with the screen's top at 1/6 m, with the switch on
+    (EarlyStage._edge_paths), the paths over three edges that carry a cut
+    (EdgeFade._triples) are not all found both ways round (the source and the listener
+    swapped, by their keys, reversed: 6631 the right way round, 6613 the other, 6611 of
+    them both): each is a way of a path over two edges found, and those differ. The
+    ones found one way round only give the closure (EdgeFade._closure) nothing: kept to
+    those found both ways round, it has the same rows, in the same order, with the same
+    edges and orders; their lengths, energies and spectra agree to round-off."""
+    keys = []
+    for swapped in (False, True):
+        fade, (listener, _, doubles, max_delay_s) = closure_asked[(1.0 / 6.0, swapped)]
+        chains = fade._triples(listener, doubles, max_delay_s)["chains"]
+        key = dict(chains["key"], ok=np.ones(len(chains["edges"]), dtype=bool))
+        key["face_plane"] = np.full(key["edges"].shape, -1)
+        if swapped:
+            key = edge_paths.reversed_keys(fade.model, key)
+        keys.append(set(edge_paths.key_tuples(key)))
+    both = keys[0] & keys[1]
+    assert len(both) > 6000 and keys[0] - both and keys[1] - both
+    fade, asked = closure_asked[(1.0 / 6.0, False)]
+    every = fade._closure(*asked)
+    found = EdgeFade._triples
+
+    def found_both_ways(self, *args):
+        triples = found(self, *args)
+        chains = triples["chains"]
+        key = dict(chains["key"], ok=np.ones(len(chains["edges"]), dtype=bool))
+        keep = np.array([key in both for key in edge_paths.key_tuples(key)])
+        assert 0 < keep.sum() < len(keep)
+        triples["chains"] = {
+            name: {k: v[keep] for k, v in value.items()} if isinstance(value, dict) else value[keep]
+            for name, value in chains.items()
+        }
+        return triples
+
+    monkeypatch.setattr(EdgeFade, "_triples", found_both_ways)
+    kept = fade._closure(*asked)
+    for key in ("edge", "order"):
+        np.testing.assert_array_equal(kept[key], every[key], err_msg=key)
+    for key in ("distance", "energy", "spectrum"):
+        scale = np.max(np.abs(every[key]))
+        np.testing.assert_allclose(
+            kept[key], every[key], rtol=1e-6, atol=1e-12 * scale, err_msg=key
+        )
 
 
 def test_with_edge_paths_the_paths_over_three_edges_change_only_with_a_moving_edge(
@@ -2163,16 +2245,24 @@ def test_with_edge_paths_a_roof_and_then_a_screen_level_with_it_are_alike_both_w
 ) -> None:
     """A roof from x = 0 to 5 m, a screen at x = 7 m level with it that ends half a metre
     beside the way and a roof from 9 to 19 m, the source and the listener a millimetre
-    above their plane (second_order, pressure up to 500 Hz). With the switch on
-    (EarlyStage._edge_paths) the level is the same both ways round, to 0.001 dB up to
-    500 Hz: the paths over a top and then the screen's upright end past the end's top,
-    which went on past it there, were 0.02 dB from it."""
+    above their plane (second_order, pressure up to 500 Hz, no share of the surfaces'
+    sizes). With the switch on (EarlyStage._edge_paths) the level is the same both ways
+    round, to 0.001 dB up to 500 Hz: the paths over a top and then the screen's upright
+    end past the end's top, which went on past it there, were 0.02 dB from it. The
+    sizes are off (simulation.scattering.from_size): the closure's paths over three
+    edges take, through their lower paths, the share of the size of each surface they
+    meet from the point before it from the source on, which is not the same both ways
+    round. With the sizes on the level is 0.039 0.031 0.024 0.017 dB higher from the
+    listener's end at 63 to 500 Hz, and without the closure the same both ways round."""
     extent = edge_diffraction.EXTENT
     screen = [[(7.0, 0.0, -extent), (7.0, extent, -extent), (7.0, extent, 0.0), (7.0, 0.0, 0.0)]]
     far = [[(x + 9.0, y, z) for x, y, z in quad] for quad in edge_diffraction.barrier_quads(10.0)]
     quads = edge_diffraction.barrier_quads(5.0) + screen + far
     source, listener = (-10.0, 0.5, 1e-3), (25.0, 0.5, 1e-3)
-    simulation = {"early": {"diffraction": "second_order", "coherent_max_band_hz": 500}}
+    simulation = {
+        "early": {"diffraction": "second_order", "coherent_max_band_hz": 500},
+        "scattering": {"from_size": False},
+    }
     levels = []
     for way, (a, b) in enumerate(((source, listener), (listener, source))):
         room = edge_diffraction._room(tmp_path, f"roof_{way}", quads, a, b, simulation)
@@ -2183,19 +2273,25 @@ def test_with_edge_paths_a_roof_and_then_a_screen_level_with_it_are_alike_both_w
 
 def test_with_edge_paths_the_roof_and_the_screen_turned_are_heard_alike(tmp_path: Path) -> None:
     """The scene of the test above turned 46 degrees about the x axis, and 90 degrees about
-    the y axis, with the source and the listener turned with it: with the switch on
-    (EarlyStage._edge_paths) the whole early stage is the unturned scene's within 1e-4 dB
-    up to 500 Hz, both ways round. Whether paths over two edges go on past the end of an
-    edge at a corner depends on how the edges at the corner cross the path's other edge
+    the y axis, with the source and the listener turned with it (no share of the
+    surfaces' sizes, as there): with the switch on (EarlyStage._edge_paths) the whole
+    early stage is the unturned scene's within 1e-4 dB up to 500 Hz, both ways round.
+    Whether paths over two edges go on past the end of an edge at a corner depends on
+    how the edges at the corner cross the path's other edge
     (EdgeDiffraction._goes_past), not on which way is up: taken by how much each edge
     rises from the corner, the paths over the first roof's edge and then the screen's
     upright end went on past the end's top from 45 degrees on, and the level there was
-    8.2 dB below the unturned scene's at 63 Hz."""
+    8.2 dB below the unturned scene's at 63 Hz. With the sizes on each turn is the
+    unturned scene's from the same end too, and from the listener's end 0.039 dB higher
+    at 63 Hz (the test above)."""
     extent = edge_diffraction.EXTENT
     screen = [[(7.0, 0.0, -extent), (7.0, extent, -extent), (7.0, extent, 0.0), (7.0, 0.0, 0.0)]]
     far = [[(x + 9.0, y, z) for x, y, z in quad] for quad in edge_diffraction.barrier_quads(10.0)]
     quads = edge_diffraction.barrier_quads(5.0) + screen + far
-    simulation = {"early": {"diffraction": "second_order", "coherent_max_band_hz": 500}}
+    simulation = {
+        "early": {"diffraction": "second_order", "coherent_max_band_hz": 500},
+        "scattering": {"from_size": False},
+    }
     c, s = np.cos(np.radians(46.0)), np.sin(np.radians(46.0))
     turns = {
         "none": np.eye(3),
@@ -2922,10 +3018,13 @@ def _w_paths(
 
 
 def _w_rows(tmp_path: Path, top: float, mode: str = "first_order") -> dict:
-    """The paths of the whole early stage of the w scene with the screen's top at ``top``
-    (:func:`_w_paths`, pressure up to 500 Hz), one for each name (:func:`_w_name`), by
-    name: each one's pressure over the free-field direct sound at 63 and 125 Hz,
-    averaged over each band's frequencies."""
+    """The paths over at most two edges of the whole early stage of the w scene with the
+    screen's top at ``top`` (:func:`_w_paths`, pressure up to 500 Hz), one for each name
+    (:func:`_w_name`), by name: each one's pressure over the free-field direct sound at
+    63 and 125 Hz, averaged over each band's frequencies. The closure's paths over three
+    edges (EdgeFade._closure) are left out: it gives a path over three edges once for
+    each of its parts that carries a cut (an edge and a wave of it), so their names
+    come more than once."""
     paths, room = _w_paths(tmp_path, top, mode)
     frequencies, _ = band_frequencies(bands="octave")
     k = 2.0 * np.pi * frequencies[:2] / room.speed_of_sound()  # (2, M)
@@ -2934,8 +3033,12 @@ def _w_rows(tmp_path: Path, top: float, mode: str = "first_order") -> dict:
     late = np.exp(-1j * k[None] * paths.distance_m[:, None, None])
     pressure = np.sqrt(paths.energy[:, :2, None]) * paths.spectrum[:, :2] * late
     names = [_w_name(points, top) for points in paths.points]
-    assert len(set(names)) == len(names), names
-    return dict(zip(names, np.mean(pressure / direct, axis=2), strict=True))
+    rows = {}
+    for name, value in zip(names, np.mean(pressure / direct, axis=2), strict=True):
+        if sum(letter in "EF" for letter in name.split("<")[0]) <= 2:
+            assert name not in rows, names
+            rows[name] = value
+    return rows
 
 
 @pytest.mark.parametrize("top", sorted(_BTM_W))
@@ -2946,8 +3049,10 @@ def test_with_edge_paths_the_w_scene_s_paths_are_btm_s_term_by_term(
     (EarlyStage._edge_paths), on both sides of the boundary at 0.600 m (where the leg of
     the path off the roof after its reflection meets the screen's top) and of that at
     0.667 m (where the way from the roof's edge at x = 0 to the listener meets it), and
-    at 0.8 m, each path is there once and is BTM's (_BTM_W) within 0.02 of the direct
-    sound at 63 and 125 Hz: the paths over one edge each module evaluates, D(E0, E) and
+    at 0.8 m, each path over at most two edges is there once and is BTM's (_BTM_W)
+    within 0.02 of the direct sound at 63 and 125 Hz (the closure's paths over three
+    edges, which BTM to second order does not have, leave them as they are: the test
+    below): the paths over one edge each module evaluates, D(E0, E) and
     D(F, E), which the fade evaluates here, and the path off the screen and then over
     the roof's far edge and the screen's top (FE<Sx), which is the fade's alone; but
     D(F, E) (FE<S) within 0.025, 0.021 off at 63 Hz at 0.599 and 0.601, as the edge
@@ -2962,6 +3067,40 @@ def test_with_edge_paths_the_w_scene_s_paths_are_btm_s_term_by_term(
     for name in set(rows) & set(btm):
         tolerance = 0.025 if name == "FE<S" else 0.02
         np.testing.assert_allclose(rows[name], btm[name], rtol=0.0, atol=tolerance, err_msg=name)
+
+
+def test_with_edge_paths_the_closure_leaves_the_paths_over_two_edges_as_they_are(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The w scene with the screen's top at 0.599 m (first_order, pressure up to 500 Hz),
+    with the switch on (EarlyStage._edge_paths): the closure's paths over three edges
+    (EdgeFade._closure, 13 here, three names of them more than once) are rows of their
+    own in the bands that add in pressure, and there the paths over at most two edges
+    are the same, bit for bit, as without the closure (in the bands that add in energy
+    the closure's pieces join the waves of the paths it closes)."""
+    paths = {}
+    for closed in (True, False):
+        if not closed:
+            monkeypatch.setattr(EdgeFade, "_closure", lambda self, *args: None)
+        folder = tmp_path / str(closed)
+        folder.mkdir()
+        paths[closed] = _w_paths(folder, 0.599)[0]
+    rows = {}
+    for closed, found in paths.items():
+        names = [_w_name(points, 0.599) for points in found.points]
+        three = [name for name in names if sum(letter in "EF" for letter in name.split("<")[0]) > 2]
+        assert len(three) == (13 if closed else 0)
+        assert len(set(three)) == (8 if closed else 0)
+        rows[closed] = [i for i, name in enumerate(names) if name not in three]
+    assert len(rows[True]) == len(rows[False]) == 14
+    coherent = paths[True].spectrum.shape[1]
+    for name in ("order", "edge", "distance_m", "energy", "spectrum"):
+        ours, theirs = getattr(paths[True], name), getattr(paths[False], name)
+        if name == "energy":
+            ours, theirs = ours[:, :coherent], theirs[:, :coherent]
+        np.testing.assert_array_equal(ours[rows[True]], theirs[rows[False]], err_msg=name)
+    for i, j in zip(rows[True], rows[False], strict=True):
+        np.testing.assert_array_equal(paths[True].points[i], paths[False].points[j])
 
 
 @pytest.mark.parametrize("where", ["w_0.5", "w_0.62", "w_0.668", "w_0.62_energy", "garden"])
@@ -2981,9 +3120,13 @@ def test_with_edge_paths_who_evaluates_a_path_over_edges_changes_no_number(
     the edge diffraction's paths that carry less than the floor before the fade's
     pieces join their waves stay, with their pieces, until the fade's join leaves out
     those that still do (EdgeDiffraction.apply without the floor, EdgeFade.join). With
-    every band in energy at 0.62 m there are 13 paths both ways: in second_order D(E,
-    E0), the edge diffraction's there, carries less than the floor before the fade's
-    pieces join its waves and more after."""
+    every band in energy at 0.62 m there are 15 paths both ways: 8 over at most two
+    edges and 7 of the closure's over three (EdgeFade._closure). Without the closure
+    there were 13, five of them some 45 m long that carry less than the floor once the
+    closure's pieces have joined their waves (it gives them to the waves of the paths
+    over two edges it closes) and go: among them D(E, E0), the edge diffraction's in
+    second_order, which carries less than the floor before the fade's pieces join its
+    waves and, without the closure, more after."""
 
     def run(mode: str):
         if where == "garden":
@@ -2995,7 +3138,7 @@ def test_with_edge_paths_who_evaluates_a_path_over_edges_changes_no_number(
 
     first, second = run("first_order"), run("second_order")
     if where == "w_0.62_energy":
-        assert len(first) == len(second) == 13
+        assert len(first) == len(second) == 15
     np.testing.assert_array_equal(first.order, second.order)
     np.testing.assert_array_equal(first.edge, second.edge)
     np.testing.assert_array_equal(first.distance_m, second.distance_m)
@@ -3044,7 +3187,7 @@ def _floor_captured(run) -> dict:
     return got
 
 
-def test_with_edge_paths_the_floor_waits_for_the_fade_s_pieces(tmp_path: Path) -> None:
+def test_with_edge_paths_the_floor_waits_for_the_fade_s_pieces(tmp_path: Path, monkeypatch) -> None:
     """The w scene with the screen's top at 0.62 m (second_order, every band in energy),
     with the switch on (EarlyStage._edge_paths): the edge diffraction keeps its paths
     over edges that carry less than the floor, with their pieces, until the fade's
@@ -3052,37 +3195,60 @@ def test_with_edge_paths_the_floor_waits_for_the_fade_s_pieces(tmp_path: Path) -
     fade's join leaves out those that still do (EdgeFade.join). No piece is without its
     path when the waves give the paths their energy. The path over the screen's top
     and then back over the roof's edge at x = 0 (D(E, E0), 45 m) carries less than the
-    floor before the fade's pieces join, and more after: it stays. The paths some 600 m
-    long over the far ends of the edges carry less after too: they go."""
-    got = _floor_captured(lambda: _w_paths(tmp_path, 0.62, "second_order", None)[0])
-    out, paths, floor = got["out"], got["paths"], got["floor"]
-    assert got["given"] == {"floored": False}
-    assert got["rowless"] and not any(got["rowless"])
-    owner, rows = got["unfloored"]
-    assert owner is out
-    np.testing.assert_array_equal(rows, np.flatnonzero(out.edge >= 0))
-    below = rows[got["energy"][rows].max(axis=1) < floor]
-    names = [_w_name(points, 0.62) for points in paths.points]
-    near = below[out.distance_m[below] < 100.0]
-    assert "EE0<S" in names and "EE0<S" in [_w_name(out.points[r], 0.62) for r in near]
-    assert paths.energy[names.index("EE0<S")].max() > floor
-    over = paths.edge >= 0
-    assert (paths.energy[over].max(axis=1) >= floor).all()
-    long = below[out.distance_m[below] > 600.0]
-    assert len(long) >= 10
-    final = {tuple(np.ravel(points)) for points in paths.points}
-    assert not {tuple(np.ravel(out.points[r])) for r in long} & final
+    floor before the fade's pieces join (4.5e-9 in its loudest band, the floor 1.3e-8).
+    Without the closure (EdgeFade._closure) it carries more after (5.3e-8): it stays.
+    With it, whose pieces go to the waves of the paths over two edges it closes, it
+    carries 1.9e-10 after: it goes. The paths some 600 m long over the far ends of the
+    edges carry less after too: they go."""
+    for closed in (True, False):
+        if not closed:
+            monkeypatch.setattr(EdgeFade, "_closure", lambda self, *args: None)
+        folder = tmp_path / str(closed)
+        folder.mkdir()
+        got = _floor_captured(lambda folder=folder: _w_paths(folder, 0.62, "second_order", None)[0])
+        out, paths, floor = got["out"], got["paths"], got["floor"]
+        assert got["given"] == {"floored": False}
+        assert got["rowless"] and not any(got["rowless"])
+        owner, rows = got["unfloored"]
+        assert owner is out
+        np.testing.assert_array_equal(rows, np.flatnonzero(out.edge >= 0))
+        below = rows[got["energy"][rows].max(axis=1) < floor]
+        names = [_w_name(points, 0.62) for points in paths.points]
+        near = below[out.distance_m[below] < 100.0]
+        assert "EE0<S" in [_w_name(out.points[r], 0.62) for r in near]
+        assert ("EE0<S" in names) is not closed
+        if not closed:
+            assert paths.energy[names.index("EE0<S")].max() > floor
+        over = paths.edge >= 0
+        assert (paths.energy[over].max(axis=1) >= floor).all()
+        long = below[out.distance_m[below] > 600.0]
+        assert len(long) >= 10
+        final = {tuple(np.ravel(points)) for points in paths.points}
+        assert not {tuple(np.ravel(out.points[r])) for r in long} & final
 
 
 def test_with_edge_paths_the_join_floors_the_edge_diffraction_s_paths_where_the_fade_has_none(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch
 ) -> None:
     """A thin screen alone with its top at 0.62 m (the w scene without the roof; every
     band in energy), with the switch on (EarlyStage._edge_paths): in second_order the
-    fade has no paths of its own, and its join still leaves out the edge diffraction's
-    paths over edges that carry less than the floor (those over the screen's far ends),
-    so that first_order, where the fade gives the paths over two edges, ends with the
-    same paths: the direct sound, there over the top, and the path over the top."""
+    fade has no paths of its own but the closure's (EdgeFade._closure), two over the
+    top, the screen's foot 300 m down and the top again (626 m), whose energy is all in
+    their pieces (every band adds in energy here), and its join still leaves out those
+    and the edge diffraction's paths over edges that carry less than the floor (those
+    over the screen's far ends), so that first_order, where the fade gives the paths
+    over two edges, ends with the same paths: the direct sound, there over the top, and
+    the path over the top. Their energies are the edge diffraction's, but for the
+    closure's pieces in their waves (within 1e-9 of them)."""
+    closure = []
+    closed = EdgeFade._closure
+
+    def keep(self, *args):
+        rows = closed(self, *args)
+        closure.append(rows)
+        return rows
+
+    monkeypatch.setattr(EdgeFade, "_closure", keep)
 
     def run(mode: str):
         early = {"diffraction": mode, "method": "image_sources", "coherent_max_band_hz": None}
@@ -3094,13 +3260,17 @@ def test_with_edge_paths_the_join_floors_the_edge_diffraction_s_paths_where_the_
 
     got = _floor_captured(lambda: run("second_order"))
     out, paths, floor = got["out"], got["paths"], got["floor"]
-    assert got["count"] == 0
+    (rows_closed,) = closure
+    assert got["count"] == len(rows_closed["distance"]) == 2
+    np.testing.assert_allclose(rows_closed["distance"], 626.258, rtol=0.0, atol=1e-3)
+    assert not rows_closed["energy"].any()
     rows = got["unfloored"][1]
     low = rows[~(out.energy[rows].max(axis=1) >= floor)]
     assert len(low) >= 3
     keep = np.setdiff1d(np.arange(len(out)), low)
     np.testing.assert_array_equal(paths.distance_m, out.distance_m[keep])
-    np.testing.assert_array_equal(paths.energy, out.energy[keep])
+    # The closure's pieces join the waves of the paths they close (1e-9 of their energy).
+    np.testing.assert_allclose(paths.energy, out.energy[keep], rtol=1e-8, atol=0.0)
     assert [_w_name(points, 0.62) for points in paths.points] == ["S", "E<S"]
     first = run("first_order")
     np.testing.assert_array_equal(first.distance_m, paths.distance_m)
@@ -3259,17 +3429,23 @@ _CROSSED = [
 _CROSSED_LISTENER = (-10.0, 10.0, 0.0)
 
 
-def _crossed_room(folder: Path, x: float, mode: str, swapped: bool = False) -> Room:
+def _crossed_room(
+    folder: Path, x: float, mode: str, swapped: bool = False, sizes: bool = True
+) -> Room:
     """The crossed scene (_CROSSED) with the source at (``x``, -2, 0) in front of the
     wall and the listener behind the barrier, or the other way round for ``swapped``:
     image sources, the paths over edges in ``mode``, pressure up to 500 Hz, with the
-    switch on (EarlyStage._edge_paths)."""
+    switch on (EarlyStage._edge_paths), and with the share of the surfaces' sizes only
+    for ``sizes`` (simulation.scattering.from_size)."""
     source, listener = (x, -2.0, 0.0), _CROSSED_LISTENER
     if swapped:
         source, listener = listener, source
-    early = {"diffraction": mode, "method": "image_sources", "coherent_max_band_hz": 500}
-    name = f"crossed_{x}_{mode}_{swapped}"
-    room = edge_diffraction._room(folder, name, _CROSSED, source, listener, {"early": early})
+    simulation = {
+        "early": {"diffraction": mode, "method": "image_sources", "coherent_max_band_hz": 500},
+        "scattering": {"from_size": sizes},
+    }
+    name = f"crossed_{x}_{mode}_{swapped}_{sizes}"
+    room = edge_diffraction._room(folder, name, _CROSSED, source, listener, simulation)
     room.scene.simulation.early._edge_paths = True
     return room
 
@@ -3414,18 +3590,26 @@ def test_with_edge_paths_a_path_over_crossed_edges_is_the_same_both_ways_round(
     x = 1, 3 and 5 m, off the boundaries of the path over the wall's end and then the
     barrier's top, with the switch on (EarlyStage._edge_paths): that path's pressure is the
     same from the listener to the source as from the source to the listener within 1e-8 of
-    it at every frequency, and the whole early stage within 1e-4 dB in every band. Each
-    edge's distance parameter and the path's spreading are the geometric means of the two
-    ways round (EdgeDiffraction._pair_waves). Taken one way only (the first edge's for the
-    source's wave, the second edge's for the first edge's), the path over these edges at
-    right angles is 1.0 to 3.6 % apart both ways round here, and the whole level 0.007 to
-    0.013 dB."""
+    it at every frequency, and the whole early stage, without the share of the surfaces'
+    sizes, within 1e-4 dB in every band. Each edge's distance parameter and the path's
+    spreading are the geometric means of the two ways round
+    (EdgeDiffraction._pair_waves). Taken one way only (the first edge's for the source's
+    wave, the second edge's for the first edge's), the path over these edges at right
+    angles is 1.0 to 3.6 % apart both ways round here, and the whole level 0.007 to 0.013
+    dB. The sizes are off for the level (simulation.scattering.from_size): the closure's
+    paths over three edges take, through their lower paths, the share of the size of each
+    surface they meet from the point before it from the source on, which is not the same
+    both ways round. With the sizes on the level from the listener's end is 0.0014 dB
+    lower at 63 Hz at x = 1 m and 0.0025 dB at 5 m (first_order), and without the closure
+    the same both ways round."""
     for x in (1.0, 3.0, 5.0):
         there = _crossed_pair(tmp_path, x, mode, swapped=False)
         back = _crossed_pair(tmp_path, x, mode, swapped=True)
         np.testing.assert_allclose(back, there, rtol=1e-8, atol=0.0)
         levels = [
-            edge_diffraction.whole_early_stage(_crossed_room(tmp_path, x, mode, swapped))
+            edge_diffraction.whole_early_stage(
+                _crossed_room(tmp_path, x, mode, swapped, sizes=False)
+            )
             for swapped in (False, True)
         ]
         np.testing.assert_allclose(levels[1], levels[0], rtol=0.0, atol=1e-4)

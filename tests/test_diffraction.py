@@ -1455,11 +1455,16 @@ def test_two_screens_in_a_row_at_grazing_incidence(tmp_path: Path) -> None:
     assert np.all(alone[5:] < -30.0)
 
 
-def _past(tmp_path: Path, quads, source, listener, mode="second_order", coherent=500) -> np.ndarray:
+def _past(
+    tmp_path: Path, quads, source, listener, mode="second_order", coherent=500, sizes=True
+) -> np.ndarray:
     """The whole early stage's level (dB re the direct sound in free field, without the
     air) past the rigid ``quads``, with the paths in pressure up to ``coherent`` Hz
-    (None: in energy in every band)."""
-    simulation = {"early": {"diffraction": mode, "coherent_max_band_hz": coherent}}
+    (None: in energy in every band), and the surfaces' size share where ``sizes``."""
+    simulation = {
+        "early": {"diffraction": mode, "coherent_max_band_hz": coherent},
+        "scattering": {"from_size": sizes},
+    }
     room = edge_diffraction._room(tmp_path, "past", quads, source, listener, simulation)
     return edge_diffraction.whole_early_stage(room)
 
@@ -1920,11 +1925,15 @@ def test_a_roof_and_then_a_screen_level_with_it_the_same_both_ways_round(tmp_pat
     # screen; backwards it reaches the corner along the top, at grazing incidence. Half
     # the coefficient both ways: with it only on the way back, swapping the source and
     # the listener changed the level by 4.3 to 4.9 dB.
+    # With edge_paths the closure's paths over three edges reach the surfaces' size
+    # share (from a path's third reflection or wave off a face on), which is not
+    # reciprocal (it takes the distance the sound came from), so the scene
+    # runs with sizes off (with sizes on the two ways round were 1.1 dB apart at 63 Hz).
     quads = edge_diffraction.barrier_quads(5.0) + edge_diffraction.screen_quads(10.0)
     source, listener = (-10.0, 0.0, 1e-2), (15.0, 0.0, 1e-2)
     for coherent in (500, None):
-        forward = _past(tmp_path, quads, source, listener, coherent=coherent)
-        back = _past(tmp_path, quads, listener, source, coherent=coherent)
+        forward = _past(tmp_path, quads, source, listener, coherent=coherent, sizes=False)
+        back = _past(tmp_path, quads, listener, source, coherent=coherent, sizes=False)
         np.testing.assert_allclose(back, forward, atol=0.15)
 
 
@@ -1951,11 +1960,19 @@ def test_a_path_over_a_screens_top_does_not_reflect_off_a_roof_level_with_it_els
     # inside the end, below the plane: a millimetre above the plane it met the wall's top
     # edge, where the path passes a millimetre above the wall. It starts just off the
     # corner now, above the plane.
+    # With edge_paths the closure's paths over three edges reach the surfaces' size
+    # share (from a path's third reflection or wave off a face on), which is not
+    # reciprocal (it takes the distance the sound came from), so the scene
+    # runs with sizes off (with sizes on the two ways round were up to 0.039 dB apart at
+    # 63 Hz).
     extent = edge_diffraction.EXTENT
     screen = [[(7.0, 0.0, -extent), (7.0, extent, -extent), (7.0, extent, top), (7.0, 0.0, top)]]
     far = [[(x + 9.0, y, z) for x, y, z in quad] for quad in edge_diffraction.barrier_quads(10.0)]
     quads = edge_diffraction.barrier_quads(5.0) + screen + far
-    simulation = {"early": {"diffraction": mode, "coherent_max_band_hz": 500}}
+    simulation = {
+        "early": {"diffraction": mode, "coherent_max_band_hz": 500},
+        "scattering": {"from_size": False},
+    }
     levels = {}
     for height in (1e-3, 2e-3, 1e-2):
         source, listener = (-10.0, beside, height), (25.0, beside, height)
@@ -1989,8 +2006,16 @@ def test_a_screens_top_a_micrometre_off_a_roofs_plane_does_not_reflect_off_the_r
     # 6.5 dB over that of a level top with the top a micrometre above and second_order,
     # and 6.4 to 6.8 dB over it with the top a micrometre below and first_order; with
     # second_order the two ways round were 1.5 to 1.7 dB apart there.
+    # With edge_paths the closure's paths over three edges reach the surfaces' size
+    # share (from a path's third reflection or wave off a face on), which is not
+    # reciprocal (it takes the distance the sound came from), so the scene
+    # runs with sizes off (with sizes on the two ways round were 0.14 dB apart at 63 Hz
+    # with the top a micrometre below and second_order).
     source, listener = (-10.0, 0.0, 1e-2), (15.0, 0.0, 1e-2)
-    simulation = {"early": {"diffraction": mode, "coherent_max_band_hz": 500, "method": method}}
+    simulation = {
+        "early": {"diffraction": mode, "coherent_max_band_hz": 500, "method": method},
+        "scattering": {"from_size": False},
+    }
     levels = {}
     for z in (0.0, top):
         quads = edge_diffraction.barrier_quads(9.9) + edge_diffraction.screen_quads(10.0, z)
@@ -2077,11 +2102,19 @@ def test_past_the_end_of_a_screen_level_with_a_roof_as_a_centimetre_above(
     # was 1.3 to 8.6 dB off. The two ways round agree, and with the level a centimetre
     # above within 0.14 dB (first_order 0.50 dB up to 500 Hz and 1.23 dB above). Closer
     # to the plane: the next test.
+    # With edge_paths the closure's paths over three edges reach the surfaces' size
+    # share (from a path's third reflection or wave off a face on), which is not
+    # reciprocal (it takes the distance the sound came from), so the scene
+    # runs with sizes off (with sizes on the two ways round were 0.15 to 0.21 dB apart at
+    # 63 Hz).
     extent = edge_diffraction.EXTENT
     x = -5.0 if screen_first else 10.0
     screen = [[(x, 0.0, -extent), (x, extent, -extent), (x, extent, 0.0), (x, 0.0, 0.0)]]
     quads = screen + edge_diffraction.barrier_quads(5.0)
-    simulation = {"early": {"diffraction": mode, "coherent_max_band_hz": 500}}
+    simulation = {
+        "early": {"diffraction": mode, "coherent_max_band_hz": 500},
+        "scattering": {"from_size": False},
+    }
     levels = {}
     start = -15.0 if screen_first else -10.0
     for height in (1e-3, 1e-2):
@@ -2146,16 +2179,21 @@ def test_past_the_end_of_a_screen_level_with_a_roof_with_every_reflection_tested
     # ways round agree, and with the level a centimetre above within 0.64 dB (with the
     # path that reflects off the roof's plane at the screen's top, 2.4 to 3.0 dB above
     # it).
+    # With edge_paths the closure's paths over three edges reach the surfaces' size
+    # share (from a path's third reflection or wave off a face on), which is not
+    # reciprocal (it takes the distance the sound came from), so the scene
+    # runs with sizes off (with sizes on the two ways round were 0.21 dB apart at 63 Hz).
     extent = edge_diffraction.EXTENT
     x = 10.0
     screen = [[(x, 0.0, -extent), (x, extent, -extent), (x, extent, 0.0), (x, 0.0, 0.0)]]
     quads = screen + edge_diffraction.barrier_quads(5.0)
     early = {"diffraction": "second_order", "coherent_max_band_hz": 500, "method": "image_sources"}
+    simulation = {"early": early, "scattering": {"from_size": False}}
     levels = {}
     for height in (1e-3, 1e-2):
         source, listener = (-10.0, beside, height), (15.0, beside, height)
         for way, (a, b) in enumerate(((source, listener), (listener, source))):
-            room = edge_diffraction._room(tmp_path, "end", quads, a, b, {"early": early})
+            room = edge_diffraction._room(tmp_path, "end", quads, a, b, simulation)
             levels[height, way] = edge_diffraction.whole_early_stage(room)
     for height in (1e-3, 1e-2):
         np.testing.assert_allclose(levels[height, 1], levels[height, 0], atol=0.05)
@@ -2182,9 +2220,17 @@ def test_a_roof_and_then_a_screen_level_with_it_with_the_ends_swapped(
     # search for reflections, the two ways round can still find different reflections
     # between the roof's wall and the screen (a known issue), so the case where that
     # reflection counts takes every sequence.
+    # With edge_paths the closure's paths over three edges reach the surfaces' size
+    # share (from a path's third reflection or wave off a face on), which is not
+    # reciprocal (it takes the distance the sound came from), so the scene
+    # runs with sizes off (with sizes on the two ways round were 1.1 to 2.8 dB apart at
+    # 63 Hz).
     quads = edge_diffraction.barrier_quads(10.0 - gap) + edge_diffraction.screen_quads(10.0)
     source, listener = (-10.0, 0.0, height), (15.0, 0.0, height)
-    simulation = {"early": {"diffraction": mode, "coherent_max_band_hz": 500, "method": method}}
+    simulation = {
+        "early": {"diffraction": mode, "coherent_max_band_hz": 500, "method": method},
+        "scattering": {"from_size": False},
+    }
     levels = []
     for a, b in ((source, listener), (listener, source)):
         room = edge_diffraction._room(tmp_path, "past", quads, a, b, simulation)
@@ -2212,9 +2258,15 @@ def test_a_screen_level_with_a_roof_belongs_to_the_leg_it_stands_beside(
     # after the plane wherever the edge stood, the term was missing one way round:
     # swapping the source and the listener changed the level by 0.35 to 0.38 dB a
     # tenth of a metre above the plane and by 0.8 to 1.1 dB a metre above it.
+    # With edge_paths the closure's paths over three edges reach the surfaces' size
+    # share (from a path's third reflection or wave off a face on), which is not
+    # reciprocal (it takes the distance the sound came from), so the scene
+    # runs with sizes off (with sizes on the two ways round were 2.2 dB apart at 63 Hz a
+    # tenth of a metre above the plane with second_order).
     source, listener = (-10.0, 0.0, height), (15.0, 0.0, height)
     simulation = {
-        "early": {"diffraction": mode, "coherent_max_band_hz": 500, "method": "image_sources"}
+        "early": {"diffraction": mode, "coherent_max_band_hz": 500, "method": "image_sources"},
+        "scattering": {"from_size": False},
     }
     levels = {}
     for top in (0.0, 1e-4):
@@ -2246,9 +2298,15 @@ def test_a_screens_top_within_rounding_of_a_roofs_plane_is_level_with_it(
     # that with the top exactly level, both ways round. Taken for an edge beyond the
     # plane, on no leg of the reflection, the level up to 500 Hz was 0.8 dB off with
     # second_order and 1.0 dB with first_order.
+    # With edge_paths the closure's paths over three edges reach the surfaces' size
+    # share (from a path's third reflection or wave off a face on), which is not
+    # reciprocal (it takes the distance the sound came from), so the scene
+    # runs with sizes off (with sizes on the two ways round were 0.51 dB apart at 63 Hz
+    # with first_order).
     source, listener = (-10.0, 0.0, 1.0), (15.0, 0.0, 1.0)
     simulation = {
-        "early": {"diffraction": mode, "coherent_max_band_hz": 500, "method": "image_sources"}
+        "early": {"diffraction": mode, "coherent_max_band_hz": 500, "method": "image_sources"},
+        "scattering": {"from_size": False},
     }
     levels = []
     for top in (0.0, -1e-12):
