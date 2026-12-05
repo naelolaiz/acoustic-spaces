@@ -1963,8 +1963,8 @@ def test_a_path_over_a_screens_top_does_not_reflect_off_a_roof_level_with_it_els
     # With edge_paths the closure's paths over three edges reach the surfaces' size
     # share (from a path's third reflection or wave off a face on), which is not
     # reciprocal (it takes the distance the sound came from), so the scene
-    # runs with sizes off (with sizes on the two ways round were up to 0.039 dB apart at
-    # 63 Hz).
+    # runs with sizes off (with sizes on the two ways round were up to 0.058 dB apart, 0.057
+    # at 63 Hz).
     extent = edge_diffraction.EXTENT
     screen = [[(7.0, 0.0, -extent), (7.0, extent, -extent), (7.0, extent, top), (7.0, 0.0, top)]]
     far = [[(x + 9.0, y, z) for x, y, z in quad] for quad in edge_diffraction.barrier_quads(10.0)]
@@ -2009,8 +2009,9 @@ def test_a_screens_top_a_micrometre_off_a_roofs_plane_does_not_reflect_off_the_r
     # With edge_paths the closure's paths over three edges reach the surfaces' size
     # share (from a path's third reflection or wave off a face on), which is not
     # reciprocal (it takes the distance the sound came from), so the scene
-    # runs with sizes off (with sizes on the two ways round were 0.14 dB apart at 63 Hz
-    # with the top a micrometre below and second_order).
+    # runs with sizes off (with sizes on the two ways round were 3.0 dB apart at 63 Hz with
+    # the top a micrometre above, and up to 1.3 dB, at 500 Hz, with it a micrometre below,
+    # with either mode).
     source, listener = (-10.0, 0.0, 1e-2), (15.0, 0.0, 1e-2)
     simulation = {
         "early": {"diffraction": mode, "coherent_max_band_hz": 500, "method": method},
