@@ -283,7 +283,9 @@ LIBRARY_SUMS = {
     "engine/diffraction.py": 4,
     # 3-vectors, and the few planes or faces of one path or one plane.
     "engine/early.py": 22,
-    "engine/edge_fade.py": 1,
+    # A 3-vector; each point's height over a plane and over the faces of that plane,
+    # one point at a time, as early._faces_at takes it.
+    "engine/edge_fade.py": 3,
     # Integers: exact in any order.
     "engine/gpu.py": 1,
     # (paths, 3) @ normal: one thread below 153,600 paths.

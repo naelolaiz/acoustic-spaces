@@ -1276,6 +1276,87 @@ def test_with_edge_paths_the_closure_takes_each_lower_path_s_terms_once(
             np.testing.assert_allclose(ours, theirs, rtol=0.0, atol=1e-9, err_msg=key)
 
 
+def test_with_edge_paths_the_closure_weighs_only_the_paths_it_gives_rows_of(
+    closure_asked: dict, monkeypatch
+) -> None:
+    """In the w scene with the screen's top at 1/6 m, with the switch on
+    (EarlyStage._edge_paths), the closure (EdgeFade._closure_block) weighs only the
+    paths over three edges that a way of some wave's lower paths counts for, a few
+    hundred of 6000 or so (EdgeFade._closure_weights), and their weights are bit for bit
+    those they have among all the paths of the block: each path's |F(X)| and weights are
+    its own (the Fresnel integrals' power series, as many terms as the batch's largest
+    argument needs, adds nothing to the others past those they need)."""
+    fade, asked = closure_asked[(1.0 / 6.0, False)]
+    weights = EdgeFade._closure_weights
+    sizes = []
+
+    def checked(self, columns, some):
+        out = weights(self, columns, some)
+        every = np.arange(len(columns[0][0]["valid"]))
+        sizes.append((len(some), len(every)))
+        np.testing.assert_array_equal(out, weights(self, columns, every)[some])
+        return out
+
+    monkeypatch.setattr(EdgeFade, "_closure_weights", checked)
+    fade._closure(*asked)
+    some, every = np.sum(sizes, axis=0)
+    assert 0 < 10 * some < every
+
+
+def test_with_edge_paths_the_faces_past_an_edge_are_found_for_many_points_at_once(
+    closure_asked: dict, monkeypatch
+) -> None:
+    """In the w scene with the screen's top at 1/6 m, with the switch on
+    (EarlyStage._edge_paths), the faces the closure's reflections off an edge's face
+    reflect off past that face (EdgeFade._beyond_face), found for all the points of a
+    plane at once (edge_fade._faces_in_place), are those diffraction._face_in_place
+    finds for each point on its own, on a face for some points and on none for
+    others."""
+    fade, asked = closure_asked[(1.0 / 6.0, False)]
+    faces_in_place = edge_fade._faces_in_place
+    found = []
+
+    def checked(model, planes, points, sides, tolerance):
+        out = faces_in_place(model, planes, points, sides, tolerance)
+        each = [
+            _face_in_place(model, int(plane), point, side, tolerance)
+            for plane, point, side in zip(planes, points, sides, strict=True)
+        ]
+        np.testing.assert_array_equal(out, each)
+        found.append(out)
+        return out
+
+    monkeypatch.setattr(edge_fade, "_faces_in_place", checked)
+    fade._closure(*asked)
+    found = np.concatenate(found)
+    assert (found >= 0).any() and (found < 0).any()
+
+
+def test_the_keys_of_chains_are_theirs_in_chunks_and_once_each(tmp_path: Path, monkeypatch) -> None:
+    """edge_paths.chain_keys keys each chain on its own: 2000 chains over two edges of the
+    w scene with a wall, off random runs of its planes (some of them the edges' faces'),
+    keyed 7 at a time (edge_paths._KEY_ROWS) or each distinct chain once
+    (edge_fade._distinct_keys, the chains given three times over), have the keys they
+    have keyed all at once."""
+    _, model = _w_scene(tmp_path, 0.62, wall=True)
+    edges = find_edges(model)
+    rng = np.random.default_rng(5)
+    count, m = 2000, 3
+    over = rng.integers(0, len(edges.start), (count, 2))
+    planes = rng.integers(-1, len(model.plane_offset), (count, 3, m))
+    planes[rng.random((count, 3, m)) < 0.4] = -1
+    planes[:, 0, 0] = np.where(rng.random(count) < 0.3, edges.plane[over[:, 0], 0], planes[:, 0, 0])
+    whole = edge_paths.chain_keys(model, edges, over, planes)
+    assert whole["ok"].any() and not whole["ok"].all()
+    thrice = np.tile(np.arange(count), 3)
+    distinct = edge_fade._distinct_keys(model, edges, over[thrice], planes[thrice])
+    monkeypatch.setattr(edge_paths, "_KEY_ROWS", 7)
+    chunks = edge_paths.chain_keys(model, edges, over, planes)
+    for name, value in whole.items():
+        np.testing.assert_array_equal(chunks[name], value, err_msg=name)
+        np.testing.assert_array_equal(distinct[name], value[thrice], err_msg=name)
+
+
 def _archway_room(swapped: bool) -> Room:
     """The archway example in first_order (its late part cut short) with the singer and
     the listener 'behind the wall' at (7.6, 6.135, 1.2), or the two swapped."""

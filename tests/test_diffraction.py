@@ -2906,6 +2906,34 @@ def test_newton_s_halvings_tried_at_once_give_the_steps_taken_in_turn(extra: tup
     assert ok[:200].all() and ok[200:].tolist() == [name == "one line" for name in extra]
 
 
+def test_newton_solves_a_row_given_more_than_once_once(monkeypatch) -> None:
+    """_shortest solves each row given more than once, bit for bit, once (each time it
+    would take the same steps): 201 rows given three times over in a shuffled order
+    are solved as 201 (the rows _at_meeting is asked about), and come out bit for bit
+    as the 201 given once, with and without a house's corner among them (whose slopes
+    never get below 1e-12, so that every row takes every step)."""
+    from acoustic_spaces.engine import diffraction
+    from acoustic_spaces.engine.diffraction import _shortest
+
+    asked = []
+    at_meeting = diffraction._at_meeting
+
+    def counted(*args, **kwargs):
+        asked.append(len(args[0]))
+        return at_meeting(*args, **kwargs)
+
+    monkeypatch.setattr(diffraction, "_at_meeting", counted)
+    for last in ("one line", "corner"):
+        lines = [np.vstack([x, _PAIRS[last][i]]) for i, x in enumerate(_line_pairs(200, 2))]
+        once = _shortest(*lines, tolerance=1e-7)
+        order = np.random.default_rng(3).permutation(np.tile(np.arange(201), 3))
+        del asked[:]
+        thrice = _shortest(*(x[order] for x in lines), tolerance=1e-7)
+        assert asked == [201]
+        for ours, theirs in zip(thrice, once, strict=True):
+            np.testing.assert_array_equal(ours, theirs[order])
+
+
 def test_paths_through_the_point_where_two_lines_meet_are_not_solved_for() -> None:
     """Where two lines meet and the shortest path over both is drawn to that point, with
     no length between them, Newton's method never finds it: _shortest leaves such rows

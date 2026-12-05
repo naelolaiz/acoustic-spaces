@@ -5004,12 +5004,31 @@ def _shortest(
     there are any, every step is taken, as when they are solved for: their slopes do not
     fall below 1e-12 there (at a kink they cannot; with a leg between the lines no
     longer than ``tolerance``, its rounding keeps them above, unless the lines' points
-    are within about 1e4 ``tolerance`` of the origin)."""
+    are within about 1e4 ``tolerance`` of the origin). A row given more than once, bit
+    for bit, is solved for once: each time it would take the same steps."""
     shape = np.broadcast(a, d1, b, d2, source, listener).shape
     a, d1, b, d2, source, listener = (
         np.ascontiguousarray(np.broadcast_to(value, shape), dtype=float)
         for value in (a, d1, b, d2, source, listener)
     )
+    count = len(a)
+    ends = None
+    if lengths is not None:
+        ends = tuple(np.broadcast_to(np.asarray(v, dtype=float), (count,)) for v in lengths)
+    given = np.column_stack([a, d1, b, d2, source, listener, *(ends or ())])
+    _, first, inverse = np.unique(
+        given.view(np.int64), axis=0, return_index=True, return_inverse=True
+    )
+    if len(first) < count:
+        inverse = inverse.reshape(-1)
+        some = (a, d1, b, d2, source, listener)
+        t1, t2, found = _shortest(
+            *(value[first] for value in some),
+            iterations=iterations,
+            tolerance=tolerance,
+            lengths=None if ends is None else tuple(v[first] for v in ends),
+        )
+        return t1[inverse], t2[inverse], found[inverse]
 
     def legs(t1, t2, rows):
         p1 = a[rows] + t1[:, None] * d1[rows]

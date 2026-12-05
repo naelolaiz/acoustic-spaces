@@ -37,6 +37,9 @@ import numpy as np
 
 from acoustic_spaces.engine.early import _canonical, _perpendicular
 
+#: Chains keyed at once (:func:`chain_keys`; each chain's key is its own).
+_KEY_ROWS = 1 << 16
+
 
 def chain_keys(model, edges, chain_edges, chain_planes) -> dict:
     """The keys of the chains over the edges ``chain_edges`` (N, n) of ``edges``
@@ -50,10 +53,17 @@ def chain_keys(model, edges, chain_edges, chain_planes) -> dict:
     chain's column at that edge is the reflection off its face there), or -1 (also
     where two or more were); ``tau`` (N, n + 2); and ``ok`` (N,), whether the chain has
     a key (see the module notes: False where an edge has two or more planes of its faces
-    next to it, all of them left out)."""
+    next to it, all of them left out). At most :data:`_KEY_ROWS` chains are keyed at
+    once."""
     chain_edges = np.asarray(chain_edges, dtype=np.int64)
     planes = np.asarray(chain_planes, dtype=np.int64)
     count, n = chain_edges.shape
+    if count > _KEY_ROWS:
+        parts = [
+            chain_keys(model, edges, chain_edges[a : a + _KEY_ROWS], planes[a : a + _KEY_ROWS])
+            for a in range(0, count, _KEY_ROWS)
+        ]
+        return {name: np.concatenate([part[name] for part in parts]) for name in parts[0]}
     geometric = model.geometric_plane
     runs = _packed(np.where(planes >= 0, geometric[np.maximum(planes, 0)], -1))
     # (N, n, 2) the geometric planes of each edge's face 0 and face n.
@@ -170,9 +180,12 @@ def reversed_keys(model, keys: dict) -> dict:
 def once(keys: dict) -> tuple[np.ndarray, np.ndarray]:
     """The chains of ``keys`` (from :func:`chain_keys`) with a key, each key once: the
     index of the first chain with each key, in the order of those chains, and for each
-    chain the number of its key there (-1 for a chain without one)."""
+    chain the number of its key there (-1 for a chain without one). The keys are
+    compared as 32-bit integers (indices of edges and planes)."""
     edges, planes = keys["edges"], keys["planes"]
-    rows = np.column_stack([edges, planes.reshape(len(planes), -1)])
+    rows = np.empty((len(edges), edges.shape[1] + planes.shape[1] * planes.shape[2]), np.int32)
+    rows[:, : edges.shape[1]] = edges
+    rows[:, edges.shape[1] :] = planes.reshape(len(planes), -1)
     valid = np.flatnonzero(keys["ok"])
     number = np.full(len(rows), -1, dtype=np.int64)
     if not len(valid):
