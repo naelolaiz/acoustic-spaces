@@ -192,6 +192,32 @@ def test_wedges_match_the_exact_solution(n: float) -> None:
         assert np.abs(error_db).max() < 0.25
 
 
+@pytest.mark.parametrize("n", [1.5, 2.0])
+def test_a_term_turned_to_the_other_side_of_its_boundary_changes_its_sign(n: float) -> None:
+    """Each of the four terms of the wedge coefficient (wedge_terms) is odd in its angle
+    from its singularity, through the singularity too: a term ``turned`` to the other side
+    of its boundary, with ``lit`` giving that other side, is the term with its sign
+    changed, on the boundary, within its limit's reach of it and away from it. The terms
+    of the other waves are as they were."""
+    phi0 = math.radians(60)
+    shadow, reflection = phi0 + math.pi, math.pi - phi0
+    offsets = np.array([-0.3, -1e-4, -1e-9, 0.0, 1e-9, 1e-4, 0.3])
+    phi = np.concatenate([shadow + offsets, reflection + offsets])
+    lit = boundary_angles(n, phi, phi0) >= 0
+    waves = (0, 0, 2, 1)  # the wave of each term, as lit orders them
+    for kl in (0.5, 20.0):
+        plain = wedge_terms(n, phi, phi0, kl, lit)
+        for term in range(4):
+            turned = np.zeros((len(phi), 4), dtype=bool)
+            turned[:, term] = True
+            other = lit.copy()
+            other[:, waves[term]] = ~other[:, waves[term]]
+            got = wedge_terms(n, phi, phi0, kl, other, turned)
+            np.testing.assert_allclose(got[:, term], -plain[:, term], rtol=1e-12, atol=0.0)
+            rest = [t for t in range(4) if waves[t] != waves[term]]
+            np.testing.assert_array_equal(got[:, rest], plain[:, rest])
+
+
 # -- against the exact solution through the whole early stage --------------------------
 
 

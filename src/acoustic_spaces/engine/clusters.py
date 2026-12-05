@@ -132,6 +132,7 @@ class Clusters:
         self.step = _STEP * max(float(size), 1e-300)
         self._ids: dict[bytes, int] = {}
         self._private = 0
+        self._named: dict = {}
         self._parts: list[dict] = []
         self._alone: list[tuple[np.ndarray, np.ndarray]] = []
         self._pages = Pages()
@@ -177,6 +178,17 @@ class Clusters:
         """``count`` waves of their own."""
         out = -1 - (self._private + np.arange(count, dtype=np.int64))
         self._private += count
+        return out
+
+    def named(self, names: list) -> np.ndarray:
+        """Waves of their own (:meth:`private`), one for each of ``names`` (hashable), the
+        same wave for the same name."""
+        out = np.empty(len(names), dtype=np.int64)
+        for i, name in enumerate(names):
+            wave = self._named.get(name)
+            if wave is None:
+                wave = self._named[name] = int(self.private(1)[0])
+            out[i] = wave
         return out
 
     def _keys(self, kind: int, grid: np.ndarray, order=None) -> np.ndarray:

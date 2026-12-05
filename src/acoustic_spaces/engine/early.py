@@ -504,6 +504,21 @@ def _canonical(model, seqs: np.ndarray) -> np.ndarray:
     path with the same image (off parallel planes)."""
     seqs = np.asarray(seqs, dtype=np.int64)
     rest = np.take_along_axis(seqs, np.argsort(seqs < 0, axis=1, kind="stable"), 1)
+    # Only the columns where some sequence has a plane take part (a sequence of one plane
+    # or none is in order as it is), and each distinct sequence is put in order once:
+    # the loops of _in_order go over the columns three deep.
+    width = int(np.max(np.sum(rest >= 0, axis=1), initial=0))
+    if width < 2:
+        return rest
+    distinct, back = np.unique(rest[:, :width], axis=0, return_inverse=True)
+    out = np.full_like(rest, -1)
+    out[:, :width] = _in_order(model, distinct)[back.reshape(-1)]
+    return out
+
+
+def _in_order(model, rest: np.ndarray) -> np.ndarray:
+    """(n, k) :func:`_canonical` of the plane sequences ``rest`` (n, k), each with its
+    planes first and -1 after them."""
     n, k = rest.shape
     rows = np.arange(n)
     plane = np.maximum(rest, 0)

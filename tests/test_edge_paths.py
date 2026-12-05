@@ -29,7 +29,10 @@ there; the paths over two edges by a wall in line count alike in both modules; a
 fade nets nothing with the edge diffraction's paths. A path over edges has the same
 waves and spectrum whichever module evaluates it, however many paths are taken with it,
 and the fade's paths over two edges are the same whether the paths over one edge reflect
-on one side of their edge or on both."""
+on one side of their edge or on both. The paths over three edges that carry the cuts of
+the paths over two (their closure) are those whose third edge lies across the way near
+the boundary where it cuts it, alike both ways round, changing only where one of their
+own edges moves; their closure is the same in blocks as in one."""
 
 from __future__ import annotations
 
@@ -921,15 +924,19 @@ def test_the_paths_over_two_edges_on_the_way_of_a_path_over_one_are_there_on_bot
 def test_the_paths_over_three_edges_are_found_on_the_way_of_each_path_over_two(
     tmp_path: Path,
 ) -> None:
-    """In the w scene with the screen's top at 1/6 m, where the leg from the roof's far
-    edge F to the listener is cut by the top, the fade's path over the roof's two edges
-    and the top, (S, E0, F, E, L), is found on the way of each of the paths over two of
-    them (EdgeFade._triples): D(E0, F) with E on its last leg, D(F, E) with E0 on its
-    first and D(E0, E) with F on its middle leg. Every key is found once, and none has a
-    plane of an edge's faces next to that edge."""
+    """In the w scene with the screen's top at 1/6 m, with the switch on
+    (EarlyStage._edge_paths, under which alone the fade looks for paths over three
+    edges), where the leg from the roof's far edge F to the listener is cut by the top,
+    the fade's path over the roof's two edges and the top, (S, E0, F, E, L), is found on
+    the way of each of the paths over two of them (EdgeFade._triples): D(E0, F) with E on
+    its last leg, D(F, E) with E0 on its first and D(E0, E) with F on its middle leg.
+    Every key is found once, and none has a plane of an edge's faces next to that
+    edge."""
     top = 1.0 / 6.0
     quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, top)
-    got = _pairs_captured(_rigid_room(tmp_path, "w", quads, SOURCE, LISTENER))
+    room = _rigid_room(tmp_path, "w", quads, SOURCE, LISTENER)
+    room.scene.simulation.early._edge_paths = True
+    got = _pairs_captured(room)
     fade, doubles = got["fade"], got["doubles"]
     triples = fade._triples(got["listener"], doubles, got["max_delay_s"])
     e0, f, e = (_edge(fade.edges, x, z) for x, z in ((0.0, 0.0), (9.0, 0.0), (10.0, top)))
@@ -944,6 +951,329 @@ def test_the_paths_over_three_edges_are_found_on_the_way_of_each_path_over_two(
         fade.model, fade.edges, triples["chains"]["edges"], triples["chains"]["planes"]
     )
     assert (check["face_plane"] < 0).all() and check["ok"].all()
+
+
+def _closure_asked(folder: Path, top: float, swapped: bool) -> tuple:
+    """The fade and what EdgeFade._closure is asked at the listener (the listener, the
+    fade's paths over one edge and over two, the longest delay) in the w scene with the
+    screen's top at ``top`` (second_order, image sources, pressure up to 500 Hz), with
+    the switch on (EarlyStage._edge_paths) and the source and the listener swapped for
+    ``swapped``."""
+    quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, top)
+    ends = (LISTENER, SOURCE) if swapped else (SOURCE, LISTENER)
+    early = {"diffraction": "second_order", "method": "image_sources", "coherent_max_band_hz": 500}
+    name = f"w_{top}_{'swapped' if swapped else 'forward'}"
+    room = edge_diffraction._room(folder, name, quads, *ends, {"early": early})
+    room.scene.simulation.early._edge_paths = True
+    asked = []
+    closure = EdgeFade._closure
+
+    def keep(self, *args):
+        asked.append((self, args))
+        return closure(self, *args)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(edge_fade, "CHECK_BOUND", True)
+        patch.setattr(EdgeFade, "_closure", keep)
+        early_paths(room, threads=1)
+    return asked[-1]
+
+
+@pytest.fixture(scope="module")
+def closure_asked(tmp_path_factory) -> dict:
+    """What :func:`_closure_asked` gives with the screen's top at 1/6 m and 0.62 m the
+    right way round, and at 1/6 m with the source and the listener swapped, by (top,
+    swapped)."""
+    folder = tmp_path_factory.mktemp("closure")
+    cases = ((1.0 / 6.0, False), (1.0 / 6.0, True), (0.62, False))
+    return {case: _closure_asked(folder, *case) for case in cases}
+
+
+def _carries(fade: EdgeFade, listener, x: int, way: tuple, a, b, found=True, plane=None):
+    """Whether the way over the further edge ``x`` on the middle leg of a path over the two
+    edges ``way`` (before x, after x) carries a cut (EdgeFade._carries), with the path's
+    points ``a`` before x and ``b`` after it, ``found`` or not; at its reflection off
+    ``plane``, x taking that reflection's place, where given."""
+    over_two = {
+        "geometry": {
+            "found": np.array([found]),
+            "p1": np.array([a], dtype=float),
+            "p2": np.array([b], dtype=float),
+        }
+    }
+    pairs = {
+        "chain": np.array([0]),
+        "edges": np.array([[way[0], x, way[1]]]),
+        "run": np.array([1]),
+        "own": np.array([[-1 if plane is None else plane]], dtype=np.int64),
+        "low": np.array([0]),
+        "cut": np.array([0 if plane is None else 1]),
+    }
+    return bool(fade._carries(listener, over_two, pairs)[0])
+
+
+@pytest.mark.parametrize(
+    "x, a, b, found, there",
+    [
+        ("top", (0.0, 0.0, 0.0), (20.0, 0.0, 1.2), True, True),
+        ("top", (0.0, 0.0, 0.0), (20.0, 0.0, 1.2), False, False),
+        ("top", (0.0, 0.0, 0.0), (5.0, 0.0, 1.0), True, False),
+        ("top", (-1000.0, 0.0, 0.62), (1000.0, 0.0, 0.0), True, True),
+        ("top", (-1000.0, 0.0, 0.62), (1000.0, 0.0, 500.0), True, False),
+        ("top", (0.0, 305.0, 0.0), (20.0, 305.0, 1.2), True, True),
+        ("top", (0.0, 320.0, 0.0), (20.0, 320.0, 1.2), True, False),
+        ("roof", (-5.0, 0.0, 0.01), (5.0, 0.0, 0.01), True, True),
+        ("roof", (-5.0, 0.0, 0.0), (5.0, 0.0, 0.0), True, False),
+        ("roof", (1.0, 0.0, -1.0), (5.0, 0.0, 0.5), True, False),
+    ],
+    ids=[
+        "near_its_boundary",
+        "lower_path_not_found",
+        "behind_the_edge",
+        "far_but_near_its_boundary",
+        "far_from_its_boundary",
+        "past_its_end_within_the_fade_s_reach",
+        "past_its_end_beyond_the_fade_s_reach",
+        "just_over_the_roof",
+        "in_line_with_the_roof",
+        "inside_the_roof",
+    ],
+)
+def test_a_way_over_a_third_edge_carries_a_cut_near_the_boundary_where_that_edge_cuts_it(
+    closure_asked: dict, x: str, a, b, found: bool, there: bool
+) -> None:
+    """In the w scene with the screen's top at 0.62 m, a way over a third edge x on the
+    middle leg of a path over two edges D (x the top and D over the roof's near edge E0 and
+    far edge F, or x E0 and D over F and the top) carries D's cut (EdgeFade._carries) only
+    where D is found, and x lies across D's way near the boundary where it cuts it: D's
+    points before and after x in x's open side, not both in the plane of one of x's faces;
+    the point where the shortest way between them touches x's line on x or past its end
+    within its fade's reach; the point after x across x from the one before; and the wave
+    within its transition zone at the lowest wave number (|F(X)| under
+    edge_fade._CARRIER_NEAR). A way 2 cm under the top carries it, and so does one that runs
+    from the top's height 1 km away to the ground 1 km on; one that passes 500 m over the
+    top 1 km on is out of the transition zone, and one 5 m past the top's end is within the
+    reach of its fade, 20 m past it not. Taken the other way round (the source and the
+    listener swapped), each way carries the cut alike."""
+    fade, (listener, *_) = closure_asked[(0.62, False)]
+    edges = fade.edges
+    e0, f, e = (_edge(edges, *at) for at in ((0.0, 0.0), (9.0, 0.0), (10.0, 0.62)))
+    further, way = {"top": (e, (e0, f)), "roof": (e0, (f, e))}[x]
+    assert _carries(fade, listener, further, way, a, b, found) == there
+    assert _carries(fade, listener, further, way[::-1], b, a, found) == there
+
+
+def test_a_way_carries_a_cut_out_of_the_transition_zone_only_with_a_wider_zone(
+    closure_asked: dict, monkeypatch
+) -> None:
+    """In the w scene with the screen's top at 0.62 m, a way over the top on the middle
+    leg of the path over the roof's two edges that passes 500 m over the top 1 km on is
+    out of the top's transition zone at the lowest wave number, and carries no cut
+    (EdgeFade._carries); with edge_fade._CARRIER_NEAR past 1 (any |F(X)|) it carries
+    one. A way that ends behind the top (more than 90 degrees from its boundary) or 20 m
+    past the top's end carries none either way; with edge_fade._CARRIER_NEAR 0 none
+    carries one."""
+    fade, (listener, *_) = closure_asked[(0.62, False)]
+    edges = fade.edges
+    e0, f, e = (_edge(edges, *at) for at in ((0.0, 0.0), (9.0, 0.0), (10.0, 0.62)))
+    ways = {
+        "far": ((-1000.0, 0.0, 0.62), (1000.0, 0.0, 500.0)),
+        "behind": ((0.0, 0.0, 0.0), (5.0, 0.0, 1.0)),
+        "past": ((0.0, 320.0, 0.0), (20.0, 320.0, 1.2)),
+        "near": ((0.0, 0.0, 0.0), (20.0, 0.0, 1.2)),
+    }
+
+    def carried() -> dict:
+        return {name: _carries(fade, listener, e, (e0, f), *ends) for name, ends in ways.items()}
+
+    assert carried() == {"far": False, "behind": False, "past": False, "near": True}
+    monkeypatch.setattr(edge_fade, "_CARRIER_NEAR", 1.01)
+    assert carried() == {"far": True, "behind": False, "past": False, "near": True}
+    monkeypatch.setattr(edge_fade, "_CARRIER_NEAR", 0.0)
+    assert not any(carried().values())
+
+
+@pytest.mark.parametrize("a_x", [5.0, 15.0], ids=["face_0_side", "face_n_side"])
+def test_a_reflection_off_a_thin_screen_carries_a_cut_on_either_side(
+    closure_asked: dict, a_x: float
+) -> None:
+    """In the w scene with the screen's top at 0.62 m, a path over two edges that reflects
+    off the thin screen from 1 m to 0.24 m, 5 m from it on either side, meets the screen
+    at its top's height, on the boundary of that reflection: the top, a third edge at
+    the reflection's place, carries the cut (EdgeFade._carries) on either side. Both of
+    the top's faces lie in the screen's plane, and the reflection off the face on the
+    side the path comes from is the wave whose boundary it is."""
+    fade, (listener, *_) = closure_asked[(0.62, False)]
+    edges = fade.edges
+    e0, f, e = (_edge(edges, *at) for at in ((0.0, 0.0), (9.0, 0.0), (10.0, 0.62)))
+    plane = int(edges.plane[e, 0])
+    assert fade._geometric(edges.plane[e][None, :])[0].tolist() == [plane, plane]
+    a, b = (a_x, 0.0, 1.0), (a_x, 0.0, 0.24)
+    assert _carries(fade, listener, e, (e0, f), a, b, plane=plane)
+    assert _carries(fade, listener, e, (f, e0), b, a, plane=plane)
+
+
+def test_an_edge_in_line_with_a_way_has_both_its_ends_in_the_plane_of_one_of_its_faces(
+    closure_asked: dict,
+) -> None:
+    """In the w scene, the roof's near edge E0 (the roof's top face at z = 0 and its front
+    face at x = 0) is in line with a way (edge_fade._in_line_with) whose ends both lie in
+    the plane of the top, on the face or past the edge, or both in the plane of the
+    front, within the tolerance; not with one end in each, nor with one end a millimetre
+    out of the plane."""
+    fade, _ = closure_asked[(0.62, False)]
+    e0 = _edge(fade.edges, 0.0, 0.0)
+    tolerance = fade.tolerance
+    ways = [
+        (((-5.0, 0.0, 0.0), (5.0, 3.0, 0.0)), True),
+        (((-5.0, 0.0, 0.5 * tolerance), (-1.0, 2.0, 0.0)), True),
+        (((0.0, 0.0, 5.0), (0.0, -3.0, 1.0)), True),
+        (((-5.0, 0.0, 0.0), (0.0, 0.0, 5.0)), False),
+        (((-5.0, 0.0, 1e-3), (5.0, 0.0, 0.0)), False),
+    ]
+    a = np.array([way[0] for way, _ in ways])
+    b = np.array([way[1] for way, _ in ways])
+    x = np.full(len(ways), e0)
+    there = [inline for _, inline in ways]
+    got = edge_fade._in_line_with(fade.model, fade.edges, x, a, b, tolerance)
+    assert got.tolist() == there
+    assert edge_fade._in_line_with(fade.model, fade.edges, x, b, a, tolerance).tolist() == there
+
+
+def _carrying_ways(fade: EdgeFade, asked: tuple, swapped: bool) -> tuple[set, set]:
+    """The ways over a third edge of the paths over two edges the closure is asked about
+    (``asked``, from :func:`_closure_asked`; EdgeFade._on_own_way), each as the key of
+    its path over two edges (reversed for ``swapped``) and its third edge: all of them,
+    and those that carry a cut (EdgeFade._carries)."""
+    listener, _, doubles, max_delay_s = asked
+    over_two = doubles["chains"]
+    chain, planes = edge_fade._own_ways(over_two)
+    parts = fade._on_own_way(over_two["edges"][chain], planes, listener, max_delay_s, places=True)
+    ways = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
+    ways["chain"] = chain[ways["chain"]]
+    carries = fade._carries(listener, over_two, ways)
+    keys = {name: over_two["key"][name][ways["chain"]] for name in ("edges", "planes", "tau")}
+    keys.update(ok=np.ones(len(ways["chain"]), dtype=bool))
+    keys["face_plane"] = np.full(keys["edges"].shape, -1)
+    if swapped:
+        keys = edge_paths.reversed_keys(fade.model, keys)
+    x = ways["edges"][np.arange(len(ways["chain"])), ways["run"]].tolist()
+    every = list(zip(edge_paths.key_tuples(keys), x, strict=True))
+    return set(every), {way for way, there in zip(every, carries, strict=True) if there}
+
+
+def test_with_edge_paths_a_way_carries_a_cut_alike_with_the_source_and_the_listener_swapped(
+    closure_asked: dict,
+) -> None:
+    """In the w scene with the screen's top at 1/6 m, with the switch on
+    (EarlyStage._edge_paths), each way over a third edge of a path over two edges that
+    both the closure the right way round and the one with the source and the listener
+    swapped go over (EdgeFade._on_own_way) carries a cut (EdgeFade._carries) either both
+    ways round or neither: the paths over two edges by their keys, reversed, and the
+    third edge."""
+    forward = _carrying_ways(*closure_asked[(1.0 / 6.0, False)], False)
+    swapped = _carrying_ways(*closure_asked[(1.0 / 6.0, True)], True)
+    both = forward[0] & swapped[0]
+    assert len(both) > 1000
+    assert forward[1] & both == swapped[1] & both
+    assert len(forward[1] & both) > 100
+
+
+def test_with_edge_paths_the_paths_over_three_edges_change_only_with_a_moving_edge(
+    closure_asked: dict,
+) -> None:
+    """In the w scene, with the switch on (EarlyStage._edge_paths), the paths over three
+    edges that carry a cut (EdgeFade._triples) with the screen's top at 1/6 m and at
+    0.62 m differ only in keys that have one of the screen's edges, which move with its
+    top (no plane moves): whether a way carries a cut depends on its own geometry
+    alone."""
+    keys, moving = [], []
+    for top in (1.0 / 6.0, 0.62):
+        fade, (listener, _, doubles, max_delay_s) = closure_asked[(top, False)]
+        triples = fade._triples(listener, doubles, max_delay_s)
+        keys.append(set(_keys_of(triples["chains"])))
+        moving.append(np.concatenate([fade.edges.start, fade.edges.end], axis=1))
+    moved = set(np.flatnonzero(np.any(moving[0] != moving[1], axis=1)).tolist())
+    assert len(moved) == 3
+    changed = keys[0] ^ keys[1]
+    assert len(changed) > 100
+    assert all(set(edges) & moved for edges, _ in changed)
+
+
+def test_with_edge_paths_the_closure_in_blocks_is_the_closure_in_one(
+    closure_asked: dict, monkeypatch
+) -> None:
+    """In the w scene with the screen's top at 1/6 m, with the switch on
+    (EarlyStage._edge_paths), the closure of the paths over two edges (EdgeFade._closure)
+    over its 6000 or so paths over three edges in blocks of 2048 (edge_fade._CLOSURE_BLOCK)
+    has the rows it has in one block, in the same order, with the same edges, orders and
+    faces; their lengths, points, energies and spectra agree to round-off (the shortest
+    ways of the paths of a block are sought together), and its pieces, more of them, take
+    the same rows."""
+    fade, asked = closure_asked[(1.0 / 6.0, False)]
+    one = fade._closure(*asked)
+    monkeypatch.setattr(edge_fade, "_CLOSURE_BLOCK", 2048)
+    blocks = fade._closure(*asked)
+    for key in ("edge", "order"):
+        np.testing.assert_array_equal(blocks[key], one[key], err_msg=key)
+    for key in ("distance", "energy", "spectrum"):
+        scale = np.max(np.abs(one[key]))
+        np.testing.assert_allclose(
+            blocks[key], one[key], rtol=1e-6, atol=1e-12 * scale, err_msg=key
+        )
+    for key in ("points", "faces", "cosines"):
+        assert len(blocks[key]) == len(one[key]), key
+        for ours, theirs in zip(blocks[key], one[key], strict=True):
+            np.testing.assert_allclose(ours, theirs, rtol=0.0, atol=1e-9, err_msg=key)
+    rows = [np.concatenate([piece["rows"] for piece in out["pieces"]]) for out in (one, blocks)]
+    np.testing.assert_array_equal(np.sort(rows[1]), np.sort(rows[0]))
+    assert len(blocks["pieces"]) > len(one["pieces"])
+
+
+def test_with_edge_paths_the_closure_takes_each_lower_path_s_terms_once(
+    closure_asked: dict, monkeypatch
+) -> None:
+    """In the w scene with the screen's top at 1/6 m, with the switch on
+    (EarlyStage._edge_paths), the closure (EdgeFade._closure) takes the terms of each
+    distinct lower path of a block once for all the edges and waves that ask for it
+    (EdgeFade._closure_terms; 165 for the 553 asked for here), and its rows are those it
+    has with each edge's wave taking its own lower paths' terms: the same rows in the
+    same order, with the same edges, orders and faces; their lengths, points, energies
+    and spectra agree to round-off (a lower path asked twice takes the geometry of the
+    first that asks)."""
+    fade, asked = closure_asked[(1.0 / 6.0, False)]
+    double_terms, closure_terms = EdgeFade._double_terms, EdgeFade._closure_terms
+    taken = []
+
+    def counted(self, listener, chains, singles):
+        taken.append(len(chains["edges"]))
+        return double_terms(self, listener, chains, singles)
+
+    asking: list = []
+
+    def each_alone(self, listener, singles, columns):
+        for column in columns:
+            if column is not None and "asked" in column:
+                asking.append(len(column["asked"]["pick"]))
+            closure_terms(self, listener, singles, [column])
+
+    monkeypatch.setattr(EdgeFade, "_double_terms", counted)
+    once = fade._closure(*asked)
+    shared = sum(taken)
+    monkeypatch.setattr(EdgeFade, "_closure_terms", each_alone)
+    alone = fade._closure(*asked)
+    assert 0 < 3 * shared <= sum(asking)
+    for key in ("edge", "order"):
+        np.testing.assert_array_equal(once[key], alone[key], err_msg=key)
+    for key in ("distance", "energy", "spectrum"):
+        scale = np.max(np.abs(alone[key]))
+        np.testing.assert_allclose(
+            once[key], alone[key], rtol=1e-6, atol=1e-12 * scale, err_msg=key
+        )
+    for key in ("points", "faces", "cosines"):
+        assert len(once[key]) == len(alone[key]), key
+        for ours, theirs in zip(once[key], alone[key], strict=True):
+            np.testing.assert_allclose(ours, theirs, rtol=0.0, atol=1e-9, err_msg=key)
 
 
 def _archway_room(swapped: bool) -> Room:
@@ -2799,6 +3129,28 @@ def test_with_edge_paths_the_level_steps_little_where_the_leg_off_the_roof_meets
     np.testing.assert_allclose(levels[1], levels[0], rtol=0.0, atol=0.01)
 
 
+def test_with_edge_paths_the_level_steps_little_10_micrometres_either_side_of_a_cut(
+    tmp_path: Path,
+) -> None:
+    """The w scene with the screen's top 10 micrometres either side of 1/6 m, where it
+    crosses the way from the roof's far edge to the listener (first_order, pressure up to
+    500 Hz), with the switch on (EarlyStage._edge_paths). The path over the roof's edges
+    is cut there by the test of its legs, whose rays start a ray offset (0.1 mm here) off
+    the edges, while the screen's top changes its side exactly at 1/6 m; within reach of
+    its boundary the closure takes the top's side from that same test
+    (edge_fade._HELD_REACH), so the path over the roof's edges and the closure's part
+    over the top do not both count between the two. The whole early stage's level steps
+    by less than 0.01 dB in every band (it stepped 7.5 dB at 63 Hz when the top's side was
+    exact)."""
+    levels = []
+    for top in (1.0 / 6.0 - 1e-5, 1.0 / 6.0 + 1e-5):
+        paths, room = _w_paths(tmp_path, top)
+        length = float(np.linalg.norm(np.subtract(LISTENER, SOURCE)))
+        energy = total_energy(paths) * np.exp(room.air_attenuation() * length)
+        levels.append(10.0 * np.log10(energy * 4.0 * np.pi * length**2))
+    np.testing.assert_allclose(levels[1], levels[0], rtol=0.0, atol=0.01)
+
+
 def test_with_edge_paths_the_path_over_both_edges_takes_the_jump_of_the_one_over_the_first(
     tmp_path: Path,
 ) -> None:
@@ -3226,10 +3578,10 @@ def test_with_edge_paths_the_fade_takes_no_path_of_the_edge_diffraction_s(
     """With the switch on (EarlyStage._edge_paths) the fade evaluates the paths over edges
     the edge diffraction leaves to it each in its own geometry (EdgeFade._chain_terms):
     it nets no terms with the edge diffraction's paths (EdgeFade._combine), makes no
-    pieces of its own kind (EdgeFade._pieces), groups no paths and goes over no three
-    edges (EdgeFade._group_terms, EdgeFade._triples). simulate() gives it no paths over
-    edges, and it refuses them."""
-    for name in ("_combine", "_pieces", "_group_terms", "_triples"):
+    pieces of its own kind (EdgeFade._pieces) and groups no paths
+    (EdgeFade._group_terms). simulate() gives it no paths over edges, and it refuses
+    them."""
+    for name in ("_combine", "_pieces", "_group_terms"):
 
         def refuse(*args, name=name, **kwargs):
             raise AssertionError(f"EdgeFade.{name} is called")
