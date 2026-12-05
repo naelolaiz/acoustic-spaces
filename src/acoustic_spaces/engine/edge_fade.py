@@ -123,7 +123,7 @@ import itertools
 import numpy as np
 
 from acoustic_spaces.directivity import Balloon, FirstOrder
-from acoustic_spaces.engine import edge_paths
+from acoustic_spaces.engine import diffraction, edge_paths
 from acoustic_spaces.engine.clusters import Pages, hand_back
 from acoustic_spaces.engine.coherent import ground_factors, reflection_phases
 from acoustic_spaces.engine.diffraction import (
@@ -1685,10 +1685,18 @@ class EdgeFade:
         # another (as over one edge, _singles).
         key, other = self._other_ways(pairs["planes"], number, chosen, ~geometry["ok"])
         if len(key):
-            more = self._pair_geometries(chains["edges"][key], other, listener, max_delay_s)
-            pick = _first_there(key, more["ok"])
-            for name, value in geometry.items():
-                value[key[pick]] = more[name][pick]
+            tried = self._ways_sought(chains, geometry, key, other, listener, max_delay_s)
+            there = np.zeros(len(key), dtype=bool)
+            if len(tried):
+                more = self._pair_geometries(
+                    chains["edges"][key[tried]], other[tried], listener, max_delay_s, cull=True
+                )
+                there[tried] = more["ok"]
+            pick = _first_there(key, there)
+            if len(pick):
+                at = np.searchsorted(tried, pick)
+                for name, value in geometry.items():
+                    value[key[pick]] = more[name][at]
             chains["planes"][key[pick]] = other[pick]
             key, other = key[~geometry["ok"][key]], other[~geometry["ok"][key]]
         chains["orders"] = {"chain": key, "planes": other}
@@ -1788,10 +1796,12 @@ class EdgeFade:
             kept["double_pairs"] = made
         return made[1]
 
-    def _pair_geometries(self, chain_edges, planes, listener, max_delay_s) -> dict:
+    def _pair_geometries(
+        self, chain_edges, planes, listener, max_delay_s, cull: bool = False
+    ) -> dict:
         """What :meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._pair_geometry`
         gives for the paths over the edges ``chain_edges`` (K, 2) off ``planes`` (K, 3,
-        m), K >= 1, in blocks of :data:`_CHUNK`."""
+        m), K >= 1, in blocks of :data:`_CHUNK` (with ``cull``, as it culls)."""
         d = self.d
         parts = [
             d._pair_geometry(
@@ -1801,6 +1811,7 @@ class EdgeFade:
                 listener,
                 max_delay_s,
                 planes[begin : begin + _CHUNK],
+                cull=cull,
             )
             for begin in range(0, len(chain_edges), _CHUNK)
         ]
@@ -1831,6 +1842,27 @@ class EdgeFade:
         chain, planes = chain[len(keys) :], planes[len(keys) :]
         order = np.argsort(chain, kind="stable")
         return chain[order], planes[order]
+
+    def _ways_sought(self, chains, geometry, key, other, listener, max_delay_s) -> np.ndarray:
+        """The rows of the other ways ``other`` (V, 3, m) of the paths over two edges
+        ``key`` (V,) of ``chains`` (of :meth:`_doubles`, with their ``geometry``) that
+        are sought, rising. A way that mirrors every point as the path's first way does,
+        bit for bit (:func:`_same_images`), has the same images, lines and points
+        (EdgeDiffraction._pair_geometry, each row solved for on its own) and differs only
+        in its legs, which reflect in another order: where the first way is not found
+        (before its legs are tested) neither is it, and it is not sought. Without
+        edge_paths (no ``found``) all are."""
+        found = geometry.get("found")
+        if found is None:
+            return np.arange(len(key))
+        skip = ~found[key] & _same_images(self.model, chains["planes"][key], other)
+        if diffraction._CHECK_CULLS and skip.any():
+            rows = np.flatnonzero(skip)
+            every = self._pair_geometries(
+                chains["edges"][key[rows]], other[rows], listener, max_delay_s
+            )
+            assert not every["found"].any(), "a way not sought is found"
+        return np.flatnonzero(~skip)
 
     def _on_tried_ways(self, listener, singles: dict | None, max_delay_s) -> list[dict]:
         """The pairs on the ways of the paths over one edge the edge diffraction tries at
@@ -2444,7 +2476,8 @@ class EdgeFade:
         lower paths ``lower`` (from :meth:`_closure_lower`) on those paths: each taken
         through x, its leg there passing the planes ``places`` (E, k) of x's faces by
         place, and for a reflection past x's face (:meth:`_beyond_face`)
-        (EdgeDiffraction._pair_geometry, EdgeDiffraction._chain_clear). Returns ``lower``,
+        (EdgeDiffraction._pair_geometry, EdgeDiffraction._chain_clear; those it culls,
+        EdgeDiffraction._pair_reachable, are not found). Returns ``lower``,
         its ``valid``; ``found`` (K,), whether each lower path is found (on its edges, by
         ``max_delay_s``, before its legs are tested) with its points before and after x
         in x's open side; ``inline`` (K,), whether x lies in line with it there
@@ -2493,6 +2526,7 @@ class EdgeFade:
                     lower["planes"][some],
                     through=(places[x[some]], legs[some]),
                     past=past,
+                    cull=True,
                 )
             )
         geometry = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
@@ -5649,6 +5683,35 @@ def _once_each(key: np.ndarray, planes: np.ndarray) -> tuple[np.ndarray, np.ndar
     _, first = np.unique(rows, axis=0, return_index=True)
     first = np.sort(first)
     return key[first], planes[first]
+
+
+def _same_images(model, planes: np.ndarray, other: np.ndarray) -> np.ndarray:
+    """(V,) whether the planes ``other`` (V, 3, m) mirror every point as ``planes`` (V,
+    3, m) do, bit for bit, run by run (_mirrored, _turned): each run the same, or the
+    same planes, none twice, in an order that differs only between planes whose normals
+    have no nonzero component in common. A mirror in one of two such planes reads and
+    changes only the components the other's leaves as they are (TraceModel.mirror:
+    each zero component of a normal adds nothing to the distance and takes nothing off
+    the point), so the two give the same bits in either order."""
+    count, runs, width = planes.shape
+    same = np.ones(count, dtype=bool)
+    nonzero = model.plane_normal != 0.0
+    for r in range(runs):
+        a, b = planes[:, r], other[:, r]
+        rows = np.flatnonzero(np.any(a != b, axis=1))
+        if not len(rows):
+            continue
+        a, b = a[rows], b[rows]
+        ordered = np.sort(a, axis=1)
+        alike = np.all(ordered == np.sort(b, axis=1), axis=1)
+        alike &= ~np.any((ordered[:, 1:] == ordered[:, :-1]) & (ordered[:, 1:] >= 0), axis=1)
+        place = [np.argmax(b == a[:, [i]], axis=1) for i in range(width)]
+        for i, j in itertools.combinations(range(width), 2):
+            turned = (a[:, i] >= 0) & (a[:, j] >= 0) & (place[i] > place[j])
+            apart = ~np.any(nonzero[a[:, i]] & nonzero[a[:, j]], axis=1)
+            alike &= ~turned | apart
+        same[rows] = alike
+    return same
 
 
 def _first_there(key: np.ndarray, there: np.ndarray) -> np.ndarray:

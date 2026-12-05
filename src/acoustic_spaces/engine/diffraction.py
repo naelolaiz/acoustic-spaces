@@ -176,6 +176,16 @@ FADE_TAPER = 2.0
 #: Paths nearer the edge's line in angle than this sine reach no further past its ends
 #: than at this angle.
 _FADE_MIN_SINE = 0.25
+#: The least angle (radians) from a wedge's faces at which the span of the other edge's
+#: line that a path over two edges can touch lies in the wedge's solid where
+#: EdgeDiffraction._pair_reachable rules the path out: far above the round-off of the
+#: angle of a point the tolerance from the edge's line.
+_CULL_ANGLE = 1e-3
+#: Set by the tests: where paths over two edges are culled before they are sought
+#: (EdgeDiffraction._pair_geometry with ``cull``, EdgeFade._ways_sought), they are all
+#: sought as well, and none culled may be found (nor, in _pair_geometry, the others come
+#: out other than they do sought with them, bit for bit).
+_CHECK_CULLS = False
 #: An edge goes on in another one at an end within this angle (degrees) of its line; a
 #: face whose normal lies within _CLOSING_DEG of the edge's line closes the end it holds.
 _COLLINEAR_DEG = 1.0
@@ -3812,7 +3822,16 @@ class EdgeDiffraction:
         }
 
     def _pair_geometry(
-        self, e1, e2, source, listener, max_delay_s: float, planes=None, through=None, past=None
+        self,
+        e1,
+        e2,
+        source,
+        listener,
+        max_delay_s: float,
+        planes=None,
+        through=None,
+        past=None,
+        cull: bool = False,
     ) -> dict | None:
         """The shortest paths from ``source`` over the edges ``e1`` and then ``e2`` (C,) to
         ``listener`` (:func:`_shortest`; with ``edge_paths`` each row solved for
@@ -3853,7 +3872,9 @@ class EdgeDiffraction:
 
         With ``planes``, ``through`` and ``past`` (C rows each) are as
         :meth:`_chain_clear` takes them. With ``edge_paths``, ``found`` is ``ok`` before
-        the legs are tested."""
+        the legs are tested; with ``cull`` too, the paths :meth:`_pair_reachable` rules
+        out are not sought: they are not found, and their other values are those of a
+        path touching both lines at their starts."""
         model, edges = self.model, self.edges
         tolerance = _TOLERANCE * self.size
         d1, d2 = edges.direction[e1], edges.direction[e2]
@@ -3871,22 +3892,50 @@ class EdgeDiffraction:
             d21 = _turned(model, d2, between, back=True)
             far = _mirrored(model, listener_side, between, back=True)
         lengths = edges.length[e1], edges.length[e2]
-        t_line1, t_line2, ok = _shortest(
-            edges.start[e1],
-            d1,
-            start2,
-            d21,
-            source_side,
-            far,
-            tolerance=tolerance,
-            lengths=lengths,
-            separately=self.edge_paths,
-        )
+        sought = None  # the rows sought, None for all
+        past_ends = None  # (past1, past2) where worked out before the paths are sought
+        if cull and self.edge_paths:
+            d12 = d1 if planes is None else _turned(model, d1, between)
+            past_ends = self._goes_past(e1, d21), self._goes_past(e2, d12)
+            sought = np.flatnonzero(
+                self._pair_reachable(
+                    e1, e2, source_side, far, start2, d21, between, max_delay_s, past_ends
+                )
+            )
+        if sought is None or len(sought) == len(e1):
+            sought = None
+            t_line1, t_line2, ok = _shortest(
+                edges.start[e1],
+                d1,
+                start2,
+                d21,
+                source_side,
+                far,
+                tolerance=tolerance,
+                lengths=lengths,
+                separately=self.edge_paths,
+            )
+        else:
+            # Each row is solved for on its own (separately): those sought come out as
+            # they would with the others.
+            count = len(e1)
+            t_line1, t_line2 = np.zeros(count), np.zeros(count)
+            ok = np.zeros(count, dtype=bool)
+            if len(sought):
+                t_line1[sought], t_line2[sought], ok[sought] = _shortest(
+                    *(
+                        np.broadcast_to(value, (count, 3))[sought]
+                        for value in (edges.start[e1], d1, start2, d21, source_side, far)
+                    ),
+                    tolerance=tolerance,
+                    lengths=tuple(length[sought] for length in lengths),
+                    separately=True,
+                )
         if self.edge_paths:
             # Newton's method can stop where the two lines meet, short of the shortest
             # path, whose length has a kink there: the paths it does not find are sought
             # again by bisection (_shortest_by_bisection).
-            again = np.flatnonzero(~ok)
+            again = np.flatnonzero(~ok) if sought is None else sought[~ok[sought]]
             if len(again):
                 count = len(e1)
                 t_a, t_b, found = _shortest_by_bisection(
@@ -3934,8 +3983,10 @@ class EdgeDiffraction:
             sin2 = rho_12 / np.maximum(r1, 1e-300)
             reach1 = _fade_reach(r0, r1 + r2, sin1, self.k_min)
             reach2 = _fade_reach(r0 + r1, r2, sin2, self.k_min)
-            d12 = d1 if planes is None else _turned(model, d1, between)
-            past1, past2 = self._goes_past(e1, d21), self._goes_past(e2, d12)
+            if past_ends is None:
+                d12 = d1 if planes is None else _turned(model, d1, between)
+                past_ends = self._goes_past(e1, d21), self._goes_past(e2, d12)
+            past1, past2 = past_ends
             # (Not ``past``: that is the argument passed on to _chain_clear.)
             for t, e, reach, goes_on in ((t1, e1, reach1, past1), (t2, e2, reach2, past2)):
                 length = edges.length[e]
@@ -4036,7 +4087,114 @@ class EdgeDiffraction:
         }
         if self.edge_paths:
             geometry.update(reach1=reach1, reach2=reach2, past1=past1, past2=past2, found=found)
+        if _CHECK_CULLS and sought is not None:
+            every = self._pair_geometry(
+                e1, e2, source, listener, max_delay_s, planes, through=through, past=past
+            )
+            culled = np.ones(len(e1), dtype=bool)
+            culled[sought] = False
+            assert not every["found"][culled].any(), "a path culled is found"
+            for name, value in geometry.items():
+                if value is not None and np.ndim(value) and len(value) == len(e1):
+                    assert np.array_equal(
+                        np.asarray(value)[sought], np.asarray(every[name])[sought], equal_nan=True
+                    ), f"{name} of a path sought changes with the paths culled"
         return geometry
+
+    def _pair_reachable(
+        self, e1, e2, source_side, far, start2, d21, between, max_delay_s: float, past_ends
+    ) -> np.ndarray:
+        """(C,) whether :meth:`_pair_geometry` (with ``edge_paths``) may find the path over
+        the edges ``e1`` and then ``e2`` (C,) as it seeks it: from ``source_side`` over
+        the first edge's line and the second's, unfolded to ``start2`` + t ``d21``
+        (through the planes ``between`` (C, m), or None for none), to ``far`` (C, 3
+        each), by ``max_delay_s``, the paths going on past the ends of each edge where
+        ``past_ends`` (two (C, 2), :meth:`_goes_past`) has it. None of those it rules out
+        is found:
+
+        A path found is no longer than L = c ``max_delay_s`` (to round-off) and stops
+        where both slopes of its length are under 1e-8 (:func:`_shortest`,
+        :func:`_shortest_by_bisection`). On the first line, at t1, the slope is (t1 -
+        tS) / r0 + (t1 - tQ) / r1, tS and tQ where the source side and the path's point
+        Q on the second line stand along the first line; were t1 more than delta past
+        both, the slope would be over 2 delta / L in size, so t1 lies between tS and
+        tQ to within delta = 1e-8 L. Alike, t2 lies between where the path's point on
+        the first line and the far point stand along the second line. And t1 lies on its
+        edge, within the tolerance of its ends, or past an end where paths over two
+        edges go on (:meth:`_goes_past`) within the reach of their fade, which is at
+        most FADE_REACH sqrt(pi L / (4 k_min)) / _FADE_MIN_SINE (:func:`_fade_reach`, r
+        r' / (r + r') <= (r + r') / 4 <= L / 4); alike t2.
+
+        Spans: from those spans of the two lines, each is narrowed in turn to where
+        its point can stand: between the source side's (the far point's, on the second
+        line) and the other span's points, to within delta, twice over. A path whose
+        span comes out empty is not found.
+
+        Open sides: a path found has the second edge's point in the first edge's
+        open side and the first edge's point (mirrored on through ``between``) in the
+        second's (EdgeDiffraction.frame), each more than the tolerance from the other
+        edge's line. Where a wedge's solid is no wider than pi (its n at least 1), the
+        part of it at least _CULL_ANGLE from its faces is convex: where the two ends of
+        the other edge's span (widened by the tolerance, as its point snaps to an end)
+        both lie in that part, at least 1e-6 of the model's size from the line, so does
+        each point of the span, the path's among them, and the round-off of the angle
+        of a point at least the tolerance from the line is far under _CULL_ANGLE: the
+        path is not found."""
+        model, edges = self.model, self.edges
+        count = len(e1)
+        tolerance = _TOLERANCE * self.size
+        start1, d1 = edges.start[e1], edges.direction[e1]
+        source_side, far, start2, d21 = (
+            np.broadcast_to(value, (count, 3)) for value in (source_side, far, start2, d21)
+        )
+        longest = self.speed_of_sound * max_delay_s * (1.0 + 1e-9) + tolerance
+        slack = 1e-8 * longest
+        reach = 1.000001 * FADE_REACH * np.sqrt(np.pi * longest / (4.0 * self.k_min))
+        reach /= _FADE_MIN_SINE
+        spans = []
+        for e, ends_past in zip((e1, e2), past_ends, strict=True):
+            length = edges.length[e]
+            low = np.where(ends_past[:, 0], -reach, 0.0) - tolerance
+            high = length + np.where(ends_past[:, 1], reach, 0.0) + tolerance
+            spans.append((low, high))
+        (low1, high1), (low2, high2) = spans
+        across = start2 - start1
+        t_source = np.einsum("ij,ij->i", source_side - start1, d1)
+        t_far = np.einsum("ij,ij->i", far - start2, d21)
+        for _ in range(2):
+            on1 = [np.einsum("ij,ij->i", across + t[:, None] * d21, d1) for t in (low2, high2)]
+            low1 = np.maximum(low1, np.minimum(t_source, np.minimum(*on1)) - slack)
+            high1 = np.minimum(high1, np.maximum(t_source, np.maximum(*on1)) + slack)
+            on2 = [np.einsum("ij,ij->i", t[:, None] * d1 - across, d21) for t in (low1, high1)]
+            low2 = np.maximum(low2, np.minimum(t_far, np.minimum(*on2)) - slack)
+            high2 = np.minimum(high2, np.maximum(t_far, np.maximum(*on2)) + slack)
+        out = (low1 <= high1) & (low2 <= high2)
+        rows = np.flatnonzero(out)
+        if not len(rows):
+            return out
+
+        def solid(edge, ends) -> np.ndarray:
+            """Whether both ``ends`` lie in ``edge``'s solid, as for its open side above."""
+            n = edges.wedge[edge]
+            inside = n >= 1.0
+            for point in ends:
+                _, rho, phi, _ = edges.frame(edge, point)
+                inside &= (rho >= 1e-6 * self.size) & (phi >= np.pi * n + _CULL_ANGLE)
+                inside &= phi <= 2.0 * np.pi - _CULL_ANGLE
+            return inside
+
+        ends1 = [
+            start1[rows] + (t[rows] + side)[:, None] * d1[rows]
+            for t, side in ((low1, -tolerance), (high1, tolerance))
+        ]
+        if between is not None:
+            ends1 = [_mirrored(model, point, between[rows]) for point in ends1]
+        ends2 = [
+            start2[rows] + (t[rows] + side)[:, None] * d21[rows]
+            for t, side in ((low2, -tolerance), (high2, tolerance))
+        ]
+        out[rows] = ~solid(e1[rows], ends2) & ~solid(e2[rows], ends1)
+        return out
 
     def _goes_past(self, edge, other) -> np.ndarray:
         """(C, 2) whether, with edge_paths, paths over two edges go on past each end of

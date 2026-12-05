@@ -45,8 +45,8 @@ import numpy as np
 import pytest
 
 from acoustic_spaces import Room, Scene
+from acoustic_spaces.engine import diffraction, edge_fade, edge_paths
 from acoustic_spaces.engine import early as early_stage
-from acoustic_spaces.engine import edge_fade, edge_paths
 from acoustic_spaces.engine.clusters import Clusters
 from acoustic_spaces.engine.coherent import reflection_phases, total_energy
 from acoustic_spaces.engine.diffraction import (
@@ -58,6 +58,7 @@ from acoustic_spaces.engine.diffraction import (
     _clear,
     _face_in_place,
     _in_places,
+    _mirrored,
     _screen_frames,
     _subset,
     band_frequencies,
@@ -1437,6 +1438,134 @@ def test_the_keys_of_chains_are_theirs_in_chunks_and_once_each(tmp_path: Path, m
     for name, value in whole.items():
         np.testing.assert_array_equal(chunks[name], value, err_msg=name)
         np.testing.assert_array_equal(distinct[name], value[thrice], err_msg=name)
+
+
+def _same_bits(ours, theirs, name: str = "") -> None:
+    """Asserts that ``ours`` and ``theirs`` (dicts, lists and arrays of them) are the same,
+    bit for bit."""
+    if isinstance(theirs, dict):
+        assert ours.keys() == theirs.keys(), name
+        for key, value in theirs.items():
+            _same_bits(ours[key], value, f"{name}/{key}")
+    elif isinstance(theirs, list | tuple):
+        assert len(ours) == len(theirs), name
+        for i, (one, other) in enumerate(zip(ours, theirs, strict=True)):
+            _same_bits(one, other, f"{name}/{i}")
+    elif theirs is None or callable(theirs):
+        assert ours is theirs or callable(ours), name
+    else:
+        np.testing.assert_array_equal(ours, theirs, strict=True, err_msg=name)
+
+
+def test_with_edge_paths_the_closure_culls_lower_paths_none_of_which_is_found(
+    closure_asked: dict, monkeypatch
+) -> None:
+    """In the w scene with the screen's top at 1/6 m and at 0.62 m, with the switch on
+    (EarlyStage._edge_paths), the closure (EdgeFade._closure) does not seek the lower
+    paths EdgeDiffraction._pair_reachable rules out (2,320 of 94,805): with
+    diffraction._CHECK_CULLS each is sought as well and none is found, and the others
+    come out as they do sought with them, bit for bit. Its rows and pieces are those it
+    gives seeking every lower path, bit for bit."""
+    reachable = EdgeDiffraction._pair_reachable
+    culled, rows = [], []
+
+    def counted(self, *args):
+        out = reachable(self, *args)
+        culled.append(int(np.sum(~out)))
+        rows.append(len(out))
+        return out
+
+    for case in ((1.0 / 6.0, False), (0.62, False)):
+        fade, asked = closure_asked[case]
+        with monkeypatch.context() as patch:
+            patch.setattr(diffraction, "_CHECK_CULLS", True)
+            patch.setattr(EdgeDiffraction, "_pair_reachable", counted)
+            culls = fade._closure(*asked)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                EdgeDiffraction,
+                "_pair_reachable",
+                lambda self, e1, *args: np.ones(len(e1), dtype=bool),
+            )
+            every = fade._closure(*asked)
+        _same_bits(culls, every)
+    print(f"culled {sum(culled)} of {sum(rows)}")
+    assert 2000 < sum(culled) < 0.2 * sum(rows)
+
+
+def test_with_edge_paths_a_way_with_the_first_way_s_images_is_sought_only_where_that_is_found(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """In the w scene with the screen's top at 1/6 m, with the switch on
+    (EarlyStage._edge_paths), of the other ways of writing a path over two edges not
+    there in the first pair's way (EdgeFade._doubles), those with the same images as
+    the first, bit for bit (edge_fade._same_images), are not sought where the first is
+    not found (EdgeFade._ways_sought): 629 of 2,288 are sought. With
+    diffraction._CHECK_CULLS each is sought as well and none is found; the paths over
+    two edges come out as they do seeking every way, bit for bit."""
+    quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, 1.0 / 6.0)
+    early = {"diffraction": "second_order", "method": "image_sources", "coherent_max_band_hz": 500}
+    room = edge_diffraction._room(tmp_path, "w", quads, SOURCE, LISTENER, {"early": early})
+    room.scene.simulation.early._edge_paths = True
+    got = _pairs_captured(room)
+    fade, listener, delay = got["fade"], got["listener"], got["max_delay_s"]
+    sought = EdgeFade._ways_sought
+    counts = []
+
+    def counted(self, chains, geometry, key, *args):
+        out = sought(self, chains, geometry, key, *args)
+        counts.append((len(key), len(out)))
+        return out
+
+    with monkeypatch.context() as patch:
+        patch.setattr(diffraction, "_CHECK_CULLS", True)
+        patch.setattr(EdgeFade, "_ways_sought", counted)
+        culls = fade._doubles(listener, got["paths"], delay, got["singles"], all=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            edge_fade,
+            "_same_images",
+            lambda model, planes, other: np.zeros(len(planes), dtype=bool),
+        )
+        every = fade._doubles(listener, got["paths"], delay, got["singles"], all=True)
+    _same_bits(culls, every)
+    ways, kept = np.sum(counts, axis=0)
+    print(f"ways {ways}, sought {kept}")
+    assert 0 < kept < ways
+
+
+def test_two_runs_of_planes_give_the_same_images_where_they_swap_planes_on_other_axes() -> None:
+    """edge_fade._same_images: runs of planes give the same images, bit for bit, where
+    they are the same, or the same planes, none twice, swapped only where their normals
+    have no nonzero component in common; mirrored in those (_mirrored), points come out
+    the same, bit for bit."""
+    normal = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.6, 0.8, 0.0], [0.0, 1.0, 0.0]])
+    model = SimpleNamespace(plane_normal=normal, plane_offset=np.array([0.3, -1.7, 2.9, 0.1]))
+    model.mirror = lambda points, planes: TraceModel.mirror(model, points, planes)
+    runs = {
+        ((0, 1, -1), (0, 1, -1)): True,
+        ((0, 1, -1), (1, 0, -1)): True,
+        ((2, 1, 3), (1, 2, 3)): True,
+        ((0, 1, 3), (3, 1, 0)): True,
+        ((0, 2, -1), (2, 0, -1)): False,
+        ((2, 3, -1), (3, 2, -1)): False,
+        ((0, 1, 0), (1, 0, 0)): False,
+        ((0, 1, -1), (0, 3, -1)): False,
+    }
+    first = np.full((len(runs), 3, 3), -1)
+    second = first.copy()
+    for row, (a, b) in enumerate(runs):
+        first[row, 1], second[row, 1] = a, b
+        first[row, 2], second[row, 2] = b, a
+    same = edge_fade._same_images(model, first, second)
+    np.testing.assert_array_equal(same, list(runs.values()))
+    points = np.random.default_rng(3).normal(scale=7.0, size=(len(runs), 3))
+    for run in (1, 2):
+        for back in (False, True):
+            ours = _mirrored(model, points, first[:, run], back=back)
+            theirs = _mirrored(model, points, second[:, run], back=back)
+            assert np.all(np.all(ours == theirs, axis=1)[same])
+            assert not np.all(np.all(ours == theirs, axis=1)[~same])
 
 
 def _archway_room(swapped: bool) -> Room:
