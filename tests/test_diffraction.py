@@ -2993,6 +2993,59 @@ def test_newton_solves_a_row_given_more_than_once_once(monkeypatch) -> None:
             np.testing.assert_array_equal(ours, theirs[order])
 
 
+def test_newton_solves_each_row_separately_whichever_rows_are_solved_with_it() -> None:
+    """_shortest with ``separately`` lets no row's slopes stop it: each row takes steps
+    until one leaves it where it was, bit for bit, so that a row does not depend on the
+    rows solved with it. 200 random pairs of lines, a house's corner (not solved for),
+    the corner with square legs, an edge with itself, edges in a row and the street's
+    garden come out bit for bit the same in one batch, each alone, in a third of the
+    batch, and the 200 shuffled with 100 of them given twice; and as without
+    ``separately`` in the whole batch, where the corner keeps every row stepping. Without
+    ``separately`` the 200 alone stop together once all their slopes are below 1e-12,
+    and a row alone once its own are: 122 and 137 rows come out otherwise in their last
+    bits (the same rows found, within 3e-14 m). _shortest_by_bisection's rows are each
+    their own already: as when each is alone."""
+    from acoustic_spaces.engine.diffraction import _shortest, _shortest_by_bisection
+
+    names = ("corner", "square", "one line", "in a row", "garden")
+    lines = _line_pairs(200, seed=4)
+    lines = [np.vstack([x, *(_PAIRS[name][i] for name in names)]) for i, x in enumerate(lines)]
+    count = len(lines[0])
+
+    def one_at_a_time(solve, **kwargs):
+        rows = [
+            solve(*(x[i : i + 1] for x in lines), tolerance=1e-7, **kwargs) for i in range(count)
+        ]
+        return [np.concatenate(part) for part in zip(*rows, strict=True)]
+
+    each = _shortest(*lines, tolerance=1e-7, separately=True)
+    rng = np.random.default_rng(5)
+    third = np.sort(rng.choice(count, count // 3, replace=False))
+    order = rng.permutation(np.concatenate([np.arange(200), rng.choice(200, 100)]))
+    alone = one_at_a_time(_shortest, separately=True)
+    some = _shortest(*(x[third] for x in lines), tolerance=1e-7, separately=True)
+    shuffled = _shortest(*(x[order] for x in lines), tolerance=1e-7, separately=True)
+    together = _shortest(*lines, tolerance=1e-7)
+    for ours, *theirs in zip(each, alone, some, shuffled, together, strict=True):
+        np.testing.assert_array_equal(theirs[0], ours)
+        np.testing.assert_array_equal(theirs[1], ours[third])
+        np.testing.assert_array_equal(theirs[2], ours[order])
+        np.testing.assert_array_equal(theirs[3], ours)
+    assert each[2].sum() == 201
+    random_rows = _shortest(*(x[:200] for x in lines), tolerance=1e-7)
+    for plain, rows, moved in (
+        (random_rows, slice(0, 200), 122),
+        (one_at_a_time(_shortest), slice(None), 137),
+    ):
+        assert ((plain[0] != each[0][rows]) | (plain[1] != each[1][rows])).sum() == moved
+        np.testing.assert_array_equal(plain[2], each[2][rows])
+        np.testing.assert_allclose(plain[0], each[0][rows], rtol=0.0, atol=3e-14)
+        np.testing.assert_allclose(plain[1], each[1][rows], rtol=0.0, atol=3e-14)
+    found = _shortest_by_bisection(*lines, tolerance=1e-7)
+    for ours, theirs in zip(found, one_at_a_time(_shortest_by_bisection), strict=True):
+        np.testing.assert_array_equal(ours, theirs)
+
+
 def test_paths_through_the_point_where_two_lines_meet_are_not_solved_for() -> None:
     """Where two lines meet and the shortest path over both is drawn to that point, with
     no length between them, Newton's method never finds it: _shortest leaves such rows

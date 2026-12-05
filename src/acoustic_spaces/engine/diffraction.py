@@ -3815,7 +3815,8 @@ class EdgeDiffraction:
         self, e1, e2, source, listener, max_delay_s: float, planes=None, through=None, past=None
     ) -> dict | None:
         """The shortest paths from ``source`` over the edges ``e1`` and then ``e2`` (C,) to
-        ``listener`` (:func:`_shortest`; with ``edge_paths`` also
+        ``listener`` (:func:`_shortest`; with ``edge_paths`` each row solved for
+        separately, so that it does not depend on the other rows, and also by
         :func:`_shortest_by_bisection` where that finds none): the edges' directions ``d1``
         and ``d2``, where the paths touch their lines (``t1`` and ``t2`` along them, at
         ``p1`` and ``p2``; within the tolerance of an end, at the end; ``t_line1`` and
@@ -3871,7 +3872,15 @@ class EdgeDiffraction:
             far = _mirrored(model, listener_side, between, back=True)
         lengths = edges.length[e1], edges.length[e2]
         t_line1, t_line2, ok = _shortest(
-            edges.start[e1], d1, start2, d21, source_side, far, tolerance=tolerance, lengths=lengths
+            edges.start[e1],
+            d1,
+            start2,
+            d21,
+            source_side,
+            far,
+            tolerance=tolerance,
+            lengths=lengths,
+            separately=self.edge_paths,
         )
         if self.edge_paths:
             # Newton's method can stop where the two lines meet, short of the shortest
@@ -4985,7 +4994,16 @@ def _phase_curvature(n, phi, phi_source, kl, reflection, angle) -> np.ndarray:
 
 
 def _shortest(
-    a, d1, b, d2, source, listener, iterations: int = 50, tolerance: float = 0.0, lengths=None
+    a,
+    d1,
+    b,
+    d2,
+    source,
+    listener,
+    iterations: int = 50,
+    tolerance: float = 0.0,
+    lengths=None,
+    separately: bool = False,
 ):
     """Where along the lines a + t1 d1 and b + t2 d2 the shortest path from ``source``
     over the first line and the second to ``listener`` touches them, and whether that
@@ -5005,7 +5023,15 @@ def _shortest(
     fall below 1e-12 there (at a kink they cannot; with a leg between the lines no
     longer than ``tolerance``, its rounding keeps them above, unless the lines' points
     are within about 1e4 ``tolerance`` of the origin). A row given more than once, bit
-    for bit, is solved for once: each time it would take the same steps."""
+    for bit, is solved for once: each time it would take the same steps.
+
+    So a row takes steps until the slopes of every row solved with it are below 1e-12,
+    and its last bits depend on which rows those are. With ``separately`` the slopes stop
+    no row: each row takes steps until one leaves it where it was, bit for bit, or
+    ``iterations`` of them, as every row does without ``separately`` while there are rows
+    not solved for. Each step of a row is worked out from its own lines, source and
+    listener only, so a row then comes out bit for bit the same whichever rows are solved
+    with it, alone too."""
     shape = np.broadcast(a, d1, b, d2, source, listener).shape
     a, d1, b, d2, source, listener = (
         np.ascontiguousarray(np.broadcast_to(value, shape), dtype=float)
@@ -5027,6 +5053,7 @@ def _shortest(
             iterations=iterations,
             tolerance=tolerance,
             lengths=None if ends is None else tuple(v[first] for v in ends),
+            separately=separately,
         )
         return t1[inverse], t2[inverse], found[inverse]
 
@@ -5085,7 +5112,7 @@ def _shortest(
         t1[rows], t2[rows] = start1 + scale * s1, start2 + scale * s2
         slopes[rows] = np.maximum(np.abs(g1), np.abs(g2))
         moving = rows[(t1[rows] != start1) | (t2[rows] != start2)]
-        if np.all(slopes < 1e-12):
+        if not separately and np.all(slopes < 1e-12):
             break
     found = np.zeros(len(t1), dtype=bool)
     rows = np.flatnonzero(~left_out)
