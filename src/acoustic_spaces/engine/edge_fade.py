@@ -210,8 +210,7 @@ _CLOSURE_FLOOR = 1e-9
 #: (EdgeFade._closure), so that the working arrays of a block stay bounded: each wave of
 #: each edge holds (K, 3, B, M) values for K paths. The paths themselves and the rows of
 #: the blocks before are held throughout. Its rows are those of one block, in the same
-#: order; their values agree with one block's to round-off, as the shortest ways of the
-#: paths of a block are sought together (diffraction._shortest).
+#: order; their values agree with one block's to round-off, not bit for bit.
 _CLOSURE_BLOCK = 8192
 #: Within this many ray offsets (EdgeDiffraction.offset: the rays that test a path start
 #: that far off its edges) of the boundary of an edge's wave, the closure takes the side
@@ -2247,8 +2246,11 @@ class EdgeFade:
         of x's wedge coefficient for the wave from D(\\x)'s point (or image) before x to
         the one after it, relative to D(\\x)'s straight way between the two, and w_x how
         near the other edges' boundaries the path is: w_x = prod_{y != x} n_y / sum_z
-        prod_{y != z} n_y, n_y = min |F(X)| over y's three waves, at least
-        :data:`_CLOSURE_FLOOR`. Where x cuts D(\\x), the path over three edges takes its
+        prod_{y != z} n_y over the edges z that take weight (below), n_y = min |F(X)| over
+        y's three waves, at least :data:`_CLOSURE_FLOOR`. An edge that takes no weight has
+        w 0, is left out of the sum and counts n = 1 in the others' products, so the
+        weights of the edges that take some add to 1: one that alone takes weight has w 1,
+        whatever its n. Where x cuts D(\\x), the path over three edges takes its
         place, so that the paths together change smoothly where a path over two edges
         stops at a third.
 
@@ -2331,9 +2333,7 @@ class EdgeFade:
                 [
                     None
                     if part is None
-                    else self._closure_column(
-                        listener, singles, max_delay_s, part, places, c, floor
-                    )
+                    else self._closure_column(listener, max_delay_s, part, places, c, floor)
                     for c, part in enumerate(lower)
                 ]
             )
@@ -2381,7 +2381,8 @@ class EdgeFade:
         of a block, from the columns ``columns`` (3 edges by 3 waves, from
         :meth:`_closure_column`): n of each edge from its waves' own lower paths where
         they are found, else from the incident wave's (else a reflection's), with |F(X)|
-        of x's three waves there (:func:`_share`, of each row on its own)."""
+        of x's three waves there (:func:`_share`, of each row on its own). An edge that
+        takes no weight has w 0, n 1 in the others' products, and no term in the sum."""
         d = self.d
         bands = d.wavenumber.shape
         count = len(some)
@@ -2471,7 +2472,7 @@ class EdgeFade:
             )
         return out
 
-    def _closure_column(self, listener, singles, max_delay_s, lower, places, c: int, floor):
+    def _closure_column(self, listener, max_delay_s, lower, places, c: int, floor):
         """The wave ``c`` (0 incident, 1 off face 0, 2 off face n) of the edges x of the
         lower paths ``lower`` (from :meth:`_closure_lower`) on those paths: each taken
         through x, its leg there passing the planes ``places`` (E, k) of x's faces by
