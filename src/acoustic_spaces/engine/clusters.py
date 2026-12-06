@@ -64,6 +64,9 @@ _STEP = 1e-5
 _VALUES = 1 << 22
 #: At most this many points of the rule in one panel.
 _PANEL = 128
+#: At most this many values of the pieces' cross terms with their wave at once, which
+#: stay in the processor's cache (:func:`_slice_shares`).
+_CROSS = 1 << 17
 #: Waves of at most this many pieces take their pairs one by one.
 _PAIRS = 32
 #: Bytes of each of the pages that keep the pieces' pressure (:class:`Pages`).
@@ -435,7 +438,12 @@ def _slice_shares(pressure, relative, cluster, width, panels, points) -> np.ndar
     """(n,) the shares of pieces ``pressure`` (n, M) of the waves ``cluster`` (sorted),
     arriving ``relative`` seconds after the middle of their wave, averaged over slices
     ``width`` Hz wide by ``panels`` panels of ``points`` Gauss-Legendre points (each
-    point of the slice turns a piece's phase by its frequency times its delay)."""
+    point of the slice turns a piece's phase by its frequency times its delay).
+
+    The wave at each point is taken as (M, q), ``p.T @ phase``: the same terms in the same
+    order as ``phase.T @ p`` (:mod:`acoustic_spaces.products`), with the points innermost.
+    Each piece's cross terms with it are taken :data:`_CROSS` values at a time, each
+    piece's the same whatever pieces are taken with it."""
     nodes, weights = _rule(points)
     _, start, size = np.unique(cluster, return_index=True, return_counts=True)
     n, per_band = pressure.shape
@@ -450,17 +458,21 @@ def _slice_shares(pressure, relative, cluster, width, panels, points) -> np.ndar
         for low in range(0, panels, step):
             ends = np.arange(low, min(low + step, panels)) / panels - 0.5
             within = nodes / panels
-            total: Any = 0.0  # (q, M): the wave at each point
+            total: Any = 0.0  # (M, q): the wave at each point
             for a in chunks:
                 phase = _phases(turn * r[a : a + rows], ends, within)
-                total = total + products.product(phase.T, p[a : a + rows])
+                total = total + products.product(p[a : a + rows].T, phase)
             weight = np.tile(weights / panels, phase.shape[1] // points)
+            few = max(1, _CROSS // phase.shape[1])
             for a in chunks:
                 if len(chunks) > 1:
                     phase = _phases(turn * r[a : a + rows], ends, within)
-                cross = products.product(p[a : a + rows], total.T, conj_b=True)  # p @ conj(total).T
-                mine = np.real(phase * cross) / per_band
-                products.add_product(out[first + a : first + a + len(phase)], mine, weight)
+                last = a + len(phase)
+                for b in range(a, last, few):
+                    e = min(b + few, last)
+                    cross = products.product(p[b:e], total, conj_b=True)  # p @ conj(total)
+                    mine = np.real(phase[b - a : e - a] * cross) / per_band
+                    products.add_product(out[first + b : first + e], mine, weight)
     return out
 
 

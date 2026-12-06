@@ -73,6 +73,26 @@ def test_a_wave_too_big_to_take_at_once_is_taken_a_few_pieces_at_a_time(monkeypa
     assert panels > 1 and np.abs(shares - exact).max() <= 1e-10 * np.abs(exact).max()
 
 
+def test_a_piece_s_share_is_the_same_whatever_pieces_are_taken_with_it(monkeypatch) -> None:
+    """Bit for bit, whatever number of pieces' cross terms with their wave are taken at
+    once (:data:`_CROSS`), with the wave taken whole or a few pieces at a time: each
+    value is the same terms added in the same order."""
+    rng = np.random.default_rng(11)
+    pressure, distance = _pieces(rng, 300, 300.0)
+    pressure[::7] = 0.0
+    relative = (distance - 0.5 * (distance.min() + distance.max())) / C
+    wave = np.repeat([0, 1, 2], [1, 120, 179])
+    panels, points = (int(v) for v in _rule_size(SLICE_HZ[3], np.ptp(distance) / C))
+    for values in (1 << 22, 7 * points):
+        monkeypatch.setattr(clusters_module, "_VALUES", values)
+        monkeypatch.setattr(clusters_module, "_CROSS", 1 << 17)
+        whole = _slice_shares(pressure[:, 3], relative, wave, SLICE_HZ[3], panels, points)
+        for cross in (5 * points, 3):
+            monkeypatch.setattr(clusters_module, "_CROSS", cross)
+            shares = _slice_shares(pressure[:, 3], relative, wave, SLICE_HZ[3], panels, points)
+            assert shares.tobytes() == whole.tobytes()
+
+
 def test_a_wave_of_many_pieces_arriving_together_is_their_coherent_sum() -> None:
     """The facets of a curved surface give events of hundreds of thousands of terms."""
     rng = np.random.default_rng(2)

@@ -1196,6 +1196,31 @@ def _carrying_ways(fade: EdgeFade, asked: tuple, swapped: bool) -> tuple[set, se
     return set(every), {way for way, there in zip(every, carries, strict=True) if there}
 
 
+def test_the_ways_over_a_further_edge_are_theirs_whatever_ways_are_tested_with_them(
+    closure_asked: dict, monkeypatch
+) -> None:
+    """EdgeFade._on_own_way tests each pair of a way and a further edge on its own (the
+    cheaper tests first, each next one only for the pairs the ones before keep): in the
+    w scene with the screen's top at 1/6 m and at 0.62 m, its ways with 7 paths a block
+    (edge_fade._BLOCK) are those with all of them in one, in the same order."""
+    for case in ((1.0 / 6.0, False), (0.62, False)):
+        fade, (listener, _, doubles, max_delay_s) = closure_asked[case]
+        over_two = doubles["chains"]
+        chain, planes = edge_fade._own_ways(over_two)
+        asked = (over_two["edges"][chain], planes, listener, max_delay_s)
+        whole = fade._on_own_way(*asked, places=True)
+        with monkeypatch.context() as patch:
+            patch.setattr(edge_fade, "_BLOCK", 7 * len(fade.edges))
+            blocks = fade._on_own_way(*asked, places=True)
+        assert len(blocks) > len(whole)
+        for key in whole[0]:
+            np.testing.assert_array_equal(
+                np.concatenate([part[key] for part in blocks]),
+                np.concatenate([part[key] for part in whole]),
+                err_msg=key,
+            )
+
+
 def test_with_edge_paths_a_way_carries_a_cut_alike_with_the_source_and_the_listener_swapped(
     closure_asked: dict,
 ) -> None:
@@ -1419,7 +1444,7 @@ def test_the_keys_of_chains_are_theirs_in_chunks_and_once_each(tmp_path: Path, m
     """edge_paths.chain_keys keys each chain on its own: 2000 chains over two edges of the
     w scene with a wall, off random runs of its planes (some of them the edges' faces'),
     keyed 7 at a time (edge_paths._KEY_ROWS) or each distinct chain once
-    (edge_fade._distinct_keys, the chains given three times over), have the keys they
+    (edge_paths._distinct, the chains given three times over), have the keys they
     have keyed all at once."""
     _, model = _w_scene(tmp_path, 0.62, wall=True)
     edges = find_edges(model)
@@ -1432,12 +1457,66 @@ def test_the_keys_of_chains_are_theirs_in_chunks_and_once_each(tmp_path: Path, m
     whole = edge_paths.chain_keys(model, edges, over, planes)
     assert whole["ok"].any() and not whole["ok"].all()
     thrice = np.tile(np.arange(count), 3)
-    distinct = edge_fade._distinct_keys(model, edges, over[thrice], planes[thrice])
+    rows = np.hstack([over[thrice], planes[thrice].reshape(3 * count, -1)])
+    first, which = edge_paths._distinct(rows)
+    once = edge_paths.chain_keys(model, edges, over[thrice][first], planes[thrice][first])
+    distinct = {name: value[which] for name, value in once.items()}
     monkeypatch.setattr(edge_paths, "_KEY_ROWS", 7)
     chunks = edge_paths.chain_keys(model, edges, over, planes)
     for name, value in whole.items():
         np.testing.assert_array_equal(chunks[name], value, err_msg=name)
         np.testing.assert_array_equal(distinct[name], value[thrice], err_msg=name)
+
+
+def test_a_plane_comes_next_to_an_edge_where_it_is_perpendicular_to_those_between(
+    tmp_path: Path,
+) -> None:
+    """edge_paths._next_to, which tries each pair of places only for the runs with a plane
+    at both, gives what each run gives on its own, plane by plane: a plane comes next to
+    the edge after the run (or before it) where it is perpendicular to every plane
+    between it and that end."""
+    _, model = _w_scene(tmp_path, 0.62, wall=True)
+    rng = np.random.default_rng(8)
+    runs = rng.integers(0, len(model.plane_offset), (400, 5))
+    runs[rng.random(runs.shape) < 0.35] = -1
+    runs = edge_paths._packed(runs)
+    for last in (True, False):
+        found = edge_paths._next_to(model, runs, last)
+        for run, row in zip(runs.tolist(), found.tolist(), strict=True):
+            for a, plane in enumerate(run):
+                between = run[a + 1 :] if last else run[:a]
+                alone = plane >= 0 and all(
+                    early_stage._perpendicular(model, np.array([plane]), np.array([other]))[0]
+                    for other in between
+                    if other >= 0
+                )
+                assert row[a] == alone
+    assert edge_paths._next_to(model, runs, True).any()
+
+
+def test_distinct_rows_are_those_numpy_finds_whether_or_not_their_hashes_meet(
+    monkeypatch,
+) -> None:
+    """edge_paths._distinct gives the first of each distinct row and each row's
+    number among them as np.unique does (the distinct rows in another order): with its
+    hashes, checked 7 rows at a time or all at once, as 32-bit or 64-bit integers, and
+    where every row has one hash (np.unique sorts the rows themselves)."""
+    rng = np.random.default_rng(3)
+    rows = rng.integers(-1, 4, (3000, 9))
+    rows[rng.random(3000) < 0.5] = rows[0]
+    _, first, inverse = np.unique(rows, axis=0, return_index=True, return_inverse=True)
+
+    def zero(width: int) -> np.ndarray:
+        return np.zeros(width, dtype=np.uint64)
+
+    for hashes, checked in ((edge_paths._row_hash, 7), (edge_paths._row_hash, 1 << 16), (zero, 7)):
+        monkeypatch.setattr(edge_paths, "_row_hash", hashes)
+        monkeypatch.setattr(edge_paths, "_ROWS_CHECKED", checked)
+        for given in (rows, rows.astype(np.int32)):
+            ours, which = edge_paths._distinct(given)
+            assert np.array_equal(rows[ours][which], rows)
+            assert sorted(ours) == sorted(first) and len(np.unique(which)) == len(first)
+    assert all(len(part) == 0 for part in edge_paths._distinct(np.zeros((0, 4), int)))
 
 
 def _same_bits(ours, theirs, name: str = "") -> None:
@@ -1462,10 +1541,11 @@ def test_with_edge_paths_the_closure_culls_lower_paths_none_of_which_is_found(
 ) -> None:
     """In the w scene with the screen's top at 1/6 m and at 0.62 m, with the switch on
     (EarlyStage._edge_paths), the closure (EdgeFade._closure) does not seek the lower
-    paths EdgeDiffraction._pair_reachable rules out (2,320 of 94,805): with
-    diffraction._CHECK_CULLS each is sought as well and none is found, and the others
-    come out as they do sought with them, bit for bit. Its rows and pieces are those it
-    gives seeking every lower path, bit for bit."""
+    paths EdgeDiffraction._pair_reachable rules out (1,152 of the 32,473 distinct lower
+    paths of the blocks, each sought once in its block, EdgeFade._closure_ways; 2,320 of
+    94,805 before each was taken once): with diffraction._CHECK_CULLS each is sought as
+    well and none is found, and the others come out as they do sought with them, bit for
+    bit. Its rows and pieces are those it gives seeking every lower path, bit for bit."""
     reachable = EdgeDiffraction._pair_reachable
     culled, rows = [], []
 
@@ -1490,7 +1570,7 @@ def test_with_edge_paths_the_closure_culls_lower_paths_none_of_which_is_found(
             every = fade._closure(*asked)
         _same_bits(culls, every)
     print(f"culled {sum(culled)} of {sum(rows)}")
-    assert 2000 < sum(culled) < 0.2 * sum(rows)
+    assert 1000 < sum(culled) < 0.2 * sum(rows)
 
 
 def test_with_edge_paths_a_way_with_the_first_way_s_images_is_sought_only_where_that_is_found(

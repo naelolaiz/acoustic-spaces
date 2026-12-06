@@ -39,6 +39,8 @@ from acoustic_spaces.engine.early import _canonical, _perpendicular
 
 #: Chains keyed at once (:func:`chain_keys`; each chain's key is its own).
 _KEY_ROWS = 1 << 16
+#: Rows checked against the first row of their hash at once (:func:`_distinct`).
+_ROWS_CHECKED = 1 << 16
 
 
 def chain_keys(model, edges, chain_edges, chain_planes) -> dict:
@@ -80,7 +82,8 @@ def chain_keys(model, edges, chain_edges, chain_planes) -> dict:
                 there = runs[:, run]
                 face = (there >= 0) & ((there == own[:, i, :1]) | (there == own[:, i, 1:]))
                 rows = np.flatnonzero(face.any(axis=1))  # the others have none to leave out
-                face[rows] &= _next_to(model, there[rows], last)
+                if len(rows):
+                    face[rows] &= _next_to(model, there[rows], last)
                 drop[:, run] |= face
                 dropped[:, i] += face.sum(axis=1)
                 face_plane[:, i] = np.maximum(
@@ -181,7 +184,7 @@ def once(keys: dict) -> tuple[np.ndarray, np.ndarray]:
     """The chains of ``keys`` (from :func:`chain_keys`) with a key, each key once: the
     index of the first chain with each key, in the order of those chains, and for each
     chain the number of its key there (-1 for a chain without one). The keys are
-    compared as 32-bit integers (indices of edges and planes)."""
+    compared as integers (indices of edges and planes, :func:`_distinct`)."""
     edges, planes = keys["edges"], keys["planes"]
     rows = np.empty((len(edges), edges.shape[1] + planes.shape[1] * planes.shape[2]), np.int32)
     rows[:, : edges.shape[1]] = edges
@@ -190,11 +193,11 @@ def once(keys: dict) -> tuple[np.ndarray, np.ndarray]:
     number = np.full(len(rows), -1, dtype=np.int64)
     if not len(valid):
         return valid, number
-    _, first, inverse = np.unique(rows[valid], axis=0, return_index=True, return_inverse=True)
+    first, inverse = _distinct(rows[valid])
     order = np.argsort(first)
     rank = np.empty(len(order), dtype=np.int64)
     rank[order] = np.arange(len(order))
-    number[valid] = rank[inverse.reshape(-1)]
+    number[valid] = rank[inverse]
     return valid[first[order]], number
 
 
@@ -214,8 +217,8 @@ def find(keys: dict, among: dict) -> np.ndarray:
     if not (len(valid) and len(asked)):
         return out
     both = np.concatenate([rows(among)[valid], rows(keys)[asked]])
-    _, first, inverse = np.unique(both, axis=0, return_index=True, return_inverse=True)
-    at = first[inverse.reshape(-1)[len(valid) :]]
+    first, inverse = _distinct(both)
+    at = first[inverse[len(valid) :]]
     out[asked] = np.where(at < len(valid), valid[np.minimum(at, len(valid) - 1)], -1)
     return out
 
@@ -230,6 +233,37 @@ def key_tuples(keys: dict) -> list:
         runs = tuple(tuple(p for p in run if p >= 0) for run in runs)
         out.append((tuple(edges), runs) if ok else None)
     return out
+
+
+def _distinct(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """For the rows ``rows`` (N, w) of integers, the index of the first of each distinct
+    row (D,) and the number of each row's among them (N,): those np.unique(rows, axis=0,
+    return_index=True, return_inverse=True) gives, the distinct rows in another order.
+    Each row is hashed to one 64-bit integer, a sum of its values times odd numbers
+    (:func:`_row_hash`), column by column, and the hashes are sorted; each row is then
+    checked against the first of its hash, :data:`_ROWS_CHECKED` rows at a time, and
+    where two distinct rows have one hash np.unique sorts the rows themselves."""
+    if not len(rows):
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+    hashed = np.zeros(len(rows), dtype=np.uint64)
+    for column, factor in zip(rows.T, _row_hash(rows.shape[1]), strict=True):
+        hashed += column.astype(np.uint64) * factor
+    _, first, inverse = np.unique(hashed, return_index=True, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    for begin in range(0, len(rows), _ROWS_CHECKED):
+        part = slice(begin, begin + _ROWS_CHECKED)
+        if not np.array_equal(rows[first[inverse[part]]], rows[part]):
+            _, first, inverse = np.unique(rows, axis=0, return_index=True, return_inverse=True)
+            return first, inverse.reshape(-1)
+    return first, inverse
+
+
+def _row_hash(width: int) -> np.ndarray:
+    """(width,) the odd 64-bit numbers :func:`_distinct` multiplies a row's values
+    by, one for each column (its sums and products are modulo 2^64): drawn at random,
+    always with seed 0. Only how often two distinct rows have one hash depends on them."""
+    drawn = np.random.default_rng(0).integers(0, 1 << 63, width, dtype=np.uint64)
+    return drawn * np.uint64(2) + np.uint64(1)
 
 
 def _packed(runs: np.ndarray) -> np.ndarray:
@@ -254,9 +288,10 @@ def _next_to(model, run: np.ndarray, last: bool) -> np.ndarray:
     and that end of the run."""
     out = run >= 0
     m = run.shape[1]
-    plane = np.maximum(run, 0)
     for a in range(m):
         for b in range(a + 1, m) if last else range(a):
-            both = (run[:, a] >= 0) & (run[:, b] >= 0)
-            out[:, a] &= ~both | _perpendicular(model, plane[:, a], plane[:, b])
+            # Each pair of places for the runs with a plane at both, the others as they are.
+            both = np.flatnonzero(out[:, a] & (run[:, b] >= 0))
+            if len(both):
+                out[both, a] = _perpendicular(model, run[both, a], run[both, b])
     return out

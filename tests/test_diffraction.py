@@ -3323,6 +3323,84 @@ def test_a_term_s_share_of_a_finite_edge_is_weighted_for_its_boundary(u: float, 
     assert abs(far - cumulative(np.array([u]))[0]) < 1e-5
 
 
+def test_a_term_s_share_is_its_own_whatever_shares_are_taken_with_it(monkeypatch) -> None:
+    """Bit for bit each value alone, taken with others in blocks of any size, and with
+    the four terms of a path sharing its u (``at``): over each way the engine evaluates
+    it and both of the Fresnel integrals' (series and asymptotic)."""
+    rng = np.random.default_rng(4)
+    u = rng.choice([0.0, 0.3, 1.0, 2.2, 3.0, 4.5, 9.0], (60, 3)) * rng.uniform(0.5, 1.5, (60, 3))
+    u *= rng.choice([-1.0, 1.0], u.shape)
+    v = rng.choice([0.0, 0.2, 1.0, 2.5, 4.0, 12.0], (60, 4, 3)) * rng.uniform(0.5, 1.5, (60, 4, 3))
+    own = rng.random((60, 4)) < 0.75
+    each = np.broadcast_to(u[:, None], v.shape)[own]
+    alone = np.array(
+        [
+            diffraction_module._cumulative(each[i : i + 1], v[own][i : i + 1])[0]
+            for i in range(len(each))
+        ]
+    )
+    at = np.broadcast_to(np.arange(u.size).reshape(u.shape)[:, None], v.shape)[own]
+    for block in (1 << 15, 7, 1):
+        monkeypatch.setattr(diffraction_module, "_TAIL_BLOCK", block)
+        together = diffraction_module._cumulative(each, v[own])
+        shared = diffraction_module._cumulative(u, v[own], at)
+        assert together.tobytes() == alone.tobytes() and shared.tobytes() == alone.tobytes()
+
+
+def test_a_wedge_term_is_its_own_whatever_terms_are_taken_with_it(monkeypatch) -> None:
+    """Bit for bit each value of the Fresnel integrals' tails (series and asymptotic),
+    the transition function and the wedge coefficient's terms alone and taken with
+    others in blocks of any size."""
+    rng = np.random.default_rng(9)
+    z = np.abs(rng.normal(0.0, 1.0, 600)) * rng.choice([0.5, 2.0, 5.0, 30.0], 600)
+    z[::17] = 0.0
+    x = np.exp(rng.uniform(-6.0, 8.0, (75, 8)))
+    n = rng.uniform(1.0, 2.0, (75, 1, 1))
+    eps = rng.uniform(-3.1, 3.1, (75, 1, 4))
+    eps[::9] = 1e-12
+    kl = np.exp(rng.uniform(-2.0, 8.0, (75, 8, 1)))
+    tails = [fresnel_tail(z[i : i + 1]) for i in range(len(z))]
+    alone_c = np.concatenate([c for c, _ in tails])
+    alone_s = np.concatenate([s for _, s in tails])
+    alone_x = np.concatenate([transition(x.ravel()[i : i + 1]) for i in range(x.size)])
+    cot = diffraction_module._cot_transition
+    alone_t = np.stack([cot(n[i], eps[i], kl[i], 1.0) for i in range(len(n))])
+    for block in (1 << 15, 7, 1):
+        monkeypatch.setattr(diffraction_module, "_VALUE_BLOCK", block)
+        c, s = fresnel_tail(z)
+        assert c.tobytes() == alone_c.tobytes() and s.tobytes() == alone_s.tobytes()
+        assert transition(x).ravel().tobytes() == alone_x.tobytes()
+        assert cot(n, eps, kl, 1.0).tobytes() == alone_t.tobytes()
+
+
+def test_a_path_s_share_of_an_edge_is_its_own_whatever_paths_are_taken_with_it() -> None:
+    """Bit for bit each path alone and with others (its window at each end 0 or not, on
+    the edge or past an end, ends closed or not, weighted for its terms or not): what
+    the line gives past an end whose window is 0 is not taken, and counts for nothing."""
+    rng = np.random.default_rng(6)
+    count = 40
+    length = rng.uniform(0.5, 4.0, count)
+    t_k = length * rng.uniform(-0.3, 1.3, count)
+    scale = rng.uniform(0.2, 3.0, (count, 2, 3))
+    reach = rng.choice([0.05, 0.5, 5.0], count)
+    fade = rng.choice([0.0, 0.4, 1.0], (count, 4, 2))
+    alone = rng.random((count, 4, 2)) < 0.6
+    boundary = rng.uniform(0.0, 4.0, (count, 4, 2, 3))
+    inside = rng.random((count, 4, 2)) < 0.8
+    closed = rng.random((count, 2)) < 0.3
+    at_end = np.where(rng.random((count, 4, 2)) < 0.1, 0.25, np.nan)
+    args = (t_k, length, scale, fade, reach)
+    kw = {"inside": inside, "closed": closed, "alone": alone, "boundary": boundary}
+    together = along_edge(*args, **kw, at_end=at_end)
+    for i in range(count):
+        one = along_edge(
+            *(a[i : i + 1] for a in args),
+            **{k: a[i : i + 1] for k, a in kw.items()},
+            at_end=at_end[i : i + 1],
+        )
+        assert one.tobytes() == together[i : i + 1].tobytes()
+
+
 @pytest.mark.parametrize("bend", [10.0, 2.0, -2.0, -10.0])
 def test_a_bent_screen_matches_btm_beside_the_bend_and_deep_in_the_shadow(
     tmp_path: Path, bend: float

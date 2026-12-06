@@ -174,7 +174,7 @@ from acoustic_spaces.engine.early import (
     _perpendicular,
     assemble_paths,
 )
-from acoustic_spaces.engine.edge_paths import _packed
+from acoustic_spaces.engine.edge_paths import _distinct, _packed
 
 #: Kinds of event: a leg of a path passes an edge, or the path reflects near the edge of
 #: the face it reflects off. Along a path of k reflections, leg j is event 2j and
@@ -2062,18 +2062,25 @@ class EdgeFade:
                     else:
                         index, edge = self._of_planes(planes[part, run, q - 1])
                         row = part[index]
-                    before = sources[run * m + low][row]
-                    after = listeners[run * m + q][row]
-                    keep = _arrives(edges, edge, before, after, speed, max_delay_s)
-                    if run == 0:
-                        keep &= _in_open_side(edges, edge, before, self.tolerance)
-                    if run == n:
-                        keep &= _in_open_side(edges, edge, after, self.tolerance)
+                    # Each test of each pair on its own, the cheaper first and each
+                    # next one only for the pairs the ones before keep.
+                    keep = np.ones(len(row), dtype=bool)
                     if run > 0 and low == 0:
                         keep &= mutual[chain_edges[row, run - 1], edge]
                     if run < n:
                         last = q == sizes[row, run]
                         keep &= ~last | mutual[edge, chain_edges[row, run]]
+                    row, edge = row[keep], edge[keep]
+                    if run == 0:
+                        before = sources[run * m + low][row]
+                        keep = _in_open_side(edges, edge, before, self.tolerance)
+                        row, edge = row[keep], edge[keep]
+                    if run == n:
+                        after = listeners[run * m + q][row]
+                        keep = _in_open_side(edges, edge, after, self.tolerance)
+                        row, edge = row[keep], edge[keep]
+                    before, after = sources[run * m + low][row], listeners[run * m + q][row]
+                    keep = _arrives(edges, edge, before, after, speed, max_delay_s)
                     row, edge = row[keep], edge[keep]
                     if not len(row):
                         continue
@@ -2325,18 +2332,30 @@ class EdgeFade:
         bands = self.d.wavenumber.shape
         count = len(three)
         # Each edge x of each path (i) and each wave of x (c: incident, off face 0, off
-        # face n) on its own lower paths.
-        columns = []
-        for i in range(3):
-            lower = self._closure_lower(three, planes, i)
-            columns.append(
-                [
-                    None
-                    if part is None
-                    else self._closure_column(listener, max_delay_s, part, places, c, floor)
-                    for c, part in enumerate(lower)
-                ]
-            )
+        # face n) on its own lower paths, each distinct lower path keyed and its way
+        # found once.
+        lower, distinct = self._closure_keys(
+            [p for i in range(3) for p in self._closure_lower(three, planes, i)]
+        )
+        ways, which = self._closure_ways(listener, max_delay_s, lower, distinct)
+        columns = [
+            [
+                None
+                if lower[3 * i + c] is None
+                else self._closure_column(
+                    listener,
+                    max_delay_s,
+                    lower[3 * i + c],
+                    places,
+                    c,
+                    floor,
+                    ways,
+                    which[3 * i + c],
+                )
+                for c in range(3)
+            ]
+            for i in range(3)
+        ]
         self._closure_terms(listener, singles, [column for waves in columns for column in waves])
         # The ways of each wave's lower paths that count (:meth:`_closure_counted`), and
         # the paths that some of them carry something of: only those need their weights.
@@ -2425,14 +2444,11 @@ class EdgeFade:
         (K, 4, m) without their edge i, x (:meth:`_closure`), for each wave of x: the
         incident wave's, off the runs of the path with the two on either side of x as
         one, and the reflections' off face 0 and face n, with the plane of that face of x
-        where x stands in that run; None for a wave none of whose lower paths is
-        ``valid``. Each is a dict: ``edge`` (K,), x; ``edges`` (K, 2); ``planes`` (K, 3,
-        2 m + 1); ``run``, the run x stands in (i); ``at`` (K,), the number of that run's
-        planes before x; ``key`` (their keys, as
-        :func:`~acoustic_spaces.engine.edge_paths.chain_keys` gives them) and ``valid``
-        (K,), whether the lower path has a key with no plane of an edge's faces next to
-        that edge, and not the same edge twice in a row."""
-        model, edges = self.model, self.edges
+        where x stands in that run. Each is a dict: ``edge`` (K,), x; ``edges`` (K, 2);
+        ``planes`` (K, 3, 2 m + 1); ``run``, the run x stands in (i); ``at`` (K,), the
+        number of that run's planes before x; and ``twice`` (K,), whether it has the same
+        edge twice in a row (for :meth:`_closure_keys`)."""
+        edges = self.edges
         count, _, m = planes.shape
         x = three[:, i]
         lower_edges = np.delete(three, i, axis=1)
@@ -2454,11 +2470,6 @@ class EdgeFade:
                 shifted = np.concatenate([run[:, :1], run[:, :-1]], axis=1)
                 lower[:, i] = np.where(np.arange(width)[None, :] < at[:, None], run, shifted)
                 lower[np.arange(count), i, at] = edges.plane[x, c - 1]
-            keys = _distinct_keys(model, edges, lower_edges, lower)
-            valid = keys["ok"] & np.all(keys["face_plane"] < 0, axis=1) & ~twice
-            if not valid.any():
-                out.append(None)
-                continue
             out.append(
                 {
                     "edge": x,
@@ -2466,19 +2477,90 @@ class EdgeFade:
                     "planes": lower,
                     "run": i,
                     "at": at,
-                    "key": keys,
-                    "valid": valid,
+                    "twice": twice,
                 }
             )
         return out
 
-    def _closure_column(self, listener, max_delay_s, lower, places, c: int, floor):
+    def _closure_keys(self, parts) -> tuple[list, dict]:
+        """Keys the lower paths of ``parts`` (from :meth:`_closure_lower`, a block's nine),
+        each distinct one (its edges and planes) once: a chain's key is its own
+        (:func:`~acoustic_spaces.engine.edge_paths.chain_keys`,
+        :func:`~acoustic_spaces.engine.edge_paths._distinct`).
+        Puts in each part its lower paths' ``key`` (as chain_keys gives them), ``valid``
+        (K,), whether each has a key with no plane of an edge's faces next to that edge,
+        and not the same edge twice in a row, and ``distinct`` (K,), its number among the
+        distinct ones. Returns the parts, None for one none of whose lower paths is
+        valid, and the distinct lower paths' ``edges`` and ``planes``."""
+        sizes = np.cumsum([0] + [len(part["edge"]) for part in parts])
+        over = np.concatenate([part["edges"] for part in parts])
+        planes = np.concatenate([part["planes"] for part in parts])
+        first, which = _distinct(np.hstack([over, planes.reshape(len(planes), -1)]))
+        distinct = {"edges": over[first], "planes": planes[first]}
+        keys = edge_paths.chain_keys(self.model, self.edges, distinct["edges"], distinct["planes"])
+        has = keys["ok"] & np.all(keys["face_plane"] < 0, axis=1)
+        out = []
+        for part, start, end in zip(parts, sizes[:-1], sizes[1:], strict=True):
+            mine = which[start:end]
+            valid = has[mine] & ~part.pop("twice")
+            if not valid.any():
+                out.append(None)
+                continue
+            part["key"] = {name: value[mine] for name, value in keys.items()}
+            part["valid"] = valid
+            part["distinct"] = mine
+            out.append(part)
+        return out, distinct
+
+    def _closure_ways(self, listener, max_delay_s, parts, distinct) -> tuple[dict | None, list]:
+        """The ways of the distinct lower paths ``distinct`` (from :meth:`_closure_keys`)
+        that are valid in some part of ``parts`` (from it, None for none), each found
+        once, before their legs are tested (EdgeDiffraction._pair_ways; those
+        EdgeDiffraction._pair_reachable culls are not found), and for each part the row
+        of each of its lower paths among them (-1 where not valid; None for a part that
+        is None). Each row's values are its own, whatever rows are taken with it."""
+        d = self.d
+        taken = [part for part in parts if part is not None]
+        if not taken:
+            return None, [None] * len(parts)
+        wanted = np.zeros(len(distinct["edges"]), dtype=bool)
+        for part in taken:
+            wanted[part["distinct"][part["valid"]]] = True
+        sought = np.flatnonzero(wanted)
+        edges, planes = distinct["edges"], distinct["planes"]
+        found = []
+        for begin in range(0, len(sought), _CHUNK):
+            some = sought[begin : begin + _CHUNK]
+            found.append(
+                d._pair_ways(
+                    edges[some, 0],
+                    edges[some, 1],
+                    d.source,
+                    listener,
+                    max_delay_s,
+                    planes[some],
+                    cull=True,
+                )
+            )
+        ways = {
+            key: None if value is None else np.concatenate([part[key] for part in found])
+            for key, value in found[0].items()
+        }
+        row = np.full(len(wanted), -1, dtype=np.int64)
+        row[sought] = np.arange(len(sought))
+        rows = [
+            None if part is None else np.where(part["valid"], row[part["distinct"]], -1)
+            for part in parts
+        ]
+        return ways, rows
+
+    def _closure_column(self, listener, max_delay_s, lower, places, c: int, floor, ways, at_way):
         """The wave ``c`` (0 incident, 1 off face 0, 2 off face n) of the edges x of the
         lower paths ``lower`` (from :meth:`_closure_lower`) on those paths: each taken
         through x, its leg there passing the planes ``places`` (E, k) of x's faces by
-        place, and for a reflection past x's face (:meth:`_beyond_face`)
-        (EdgeDiffraction._pair_geometry, EdgeDiffraction._chain_clear; those it culls,
-        EdgeDiffraction._pair_reachable, are not found). Returns ``lower``,
+        place, and for a reflection past x's face (:meth:`_beyond_face`): the way of each
+        valid one the row ``at_way`` of ``ways`` (:meth:`_closure_ways`), its legs tested
+        here (EdgeDiffraction._pair_legs, EdgeDiffraction._chain_clear). Returns ``lower``,
         its ``valid``; ``found`` (K,), whether each lower path is found (on its edges, by
         ``max_delay_s``, before its legs are tested) with its points before and after x
         in x's open side; ``inline`` (K,), whether x lies in line with it there
@@ -2517,19 +2599,17 @@ class EdgeFade:
             past = None
             if c > 0:
                 past = (legs[some], at[some], functools.partial(self._beyond_face, x[some], c - 1))
-            parts.append(
-                d._pair_geometry(
-                    lower["edges"][some, 0],
-                    lower["edges"][some, 1],
-                    d.source,
-                    listener,
-                    max_delay_s,
-                    lower["planes"][some],
-                    through=(places[x[some]], legs[some]),
-                    past=past,
-                    cull=True,
-                )
+            mine = at_way[some]
+            geometry = {key: None if value is None else value[mine] for key, value in ways.items()}
+            d._pair_legs(
+                geometry,
+                d.source,
+                listener,
+                lower["planes"][some],
+                through=(places[x[some]], legs[some]),
+                past=past,
             )
+            parts.append(geometry)
         geometry = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
         local = np.flatnonzero(geometry["found"])  # among rows
         if not len(local):
@@ -2610,13 +2690,13 @@ class EdgeFade:
         faces = np.concatenate([one["geometry"]["faces"][one["pick"]] for one in asked])
         count = len(edges)
         named = np.hstack([edges, planes.reshape(count, -1), faces.reshape(count, -1)])
-        _, first, which = np.unique(named, axis=0, return_index=True, return_inverse=True)
+        first, which = _distinct(named)
         # The distinct lower paths in the order first asked, with the geometry of the
         # column that asks for each first (the columns' rows follow one another).
         order = np.argsort(first, kind="stable")
         rank = np.empty(len(order), dtype=np.int64)
         rank[order] = np.arange(len(order))
-        which, first = rank[which.reshape(-1)], first[order]
+        which, first = rank[which], first[order]
         sizes = np.array([len(one["pick"]) for one in asked])
         starts = np.cumsum(sizes) - sizes
         asker = np.searchsorted(starts, first, side="right") - 1
@@ -3094,9 +3174,11 @@ class EdgeFade:
             if more is not None:
                 lower = dict(more["key"], ok=more["exists"].copy())
         for at, column, edge, runs in self._continued_runs(planes, e1, e2):
-            keys = edge_paths.chain_keys(self.model, edges, edge[:, None], runs)
+            # Each distinct path over one edge (its edge and runs) keyed and sought once.
+            first, which = _distinct(np.hstack([edge[:, None], runs.reshape(count, -1)]))
+            keys = edge_paths.chain_keys(self.model, edges, edge[first][:, None], runs[first])
             keys["ok"] &= np.all(keys["face_plane"] < 0, axis=1)
-            own = np.full(count, -1, dtype=np.int64)
+            own = np.full(len(first), -1, dtype=np.int64)
             if among is not None:
                 own = edge_paths.find(keys, among)
             if lower is not None:
@@ -3104,15 +3186,15 @@ class EdgeFade:
                 there = edge_paths.find(keys, lower)
                 own = np.where((own < 0) & (there >= 0), len(chains["edge"]) + there, own)
             if not self.edge_paths:
-                seen[at][:, column] = own
+                seen[at][:, column] = own[which]
                 continue
-            recorded = np.full(count, -1, dtype=np.int64)
+            recorded = np.full(len(first), -1, dtype=np.int64)
             if ledger is not None:
                 recorded = edge_paths.find(keys, ledger)
             kinds = self.covered(keys["tau"][:, 1], keys["tau"][:, 2])
             kinds &= self._tried(keys)
-            has[at][:, column] = np.where(kinds, recorded, own)
-            seen[at][:, column] = np.where(kinds, self._tried_rows(keys, there=True), own)
+            has[at][:, column] = np.where(kinds, recorded, own)[which]
+            seen[at][:, column] = np.where(kinds, self._tried_rows(keys, there=True), own)[which]
         ends = ((e1, phi_1, leave), (e2, phi_2, graze))
         for both in [has] if seen is has else [has, seen]:
             for found, (edge, phi, along) in zip(both, ends, strict=True):
@@ -5577,16 +5659,6 @@ class EdgeFade:
         return found.energy, found.spectrum, _stacked(found.cosines, np.arange(n), k)
 
 
-def _distinct_keys(model, edges, chain_edges, chain_planes) -> dict:
-    """:func:`~acoustic_spaces.engine.edge_paths.chain_keys` of the chains over
-    ``chain_edges`` (N, n) off ``chain_planes`` (N, n + 1, m), each distinct chain keyed
-    once (a chain's key is its own)."""
-    rows = np.column_stack([chain_edges, chain_planes.reshape(len(chain_planes), -1)])
-    _, first, inverse = np.unique(rows, axis=0, return_index=True, return_inverse=True)
-    keys = edge_paths.chain_keys(model, edges, chain_edges[first], chain_planes[first])
-    return {name: value[inverse.reshape(-1)] for name, value in keys.items()}
-
-
 #: Pairs of a point and a face tried at once (:func:`_first_faces_at`).
 _FACE_PAIRS = 1 << 16
 
@@ -5681,8 +5753,7 @@ def _once_each(key: np.ndarray, planes: np.ndarray) -> tuple[np.ndarray, np.ndar
     """``key`` (N,) and ``planes`` (N, ...) without the rows that repeat an earlier one
     (the same key and planes), in their order."""
     rows = np.column_stack([key, planes.reshape(len(planes), -1)])
-    _, first = np.unique(rows, axis=0, return_index=True)
-    first = np.sort(first)
+    first = np.sort(_distinct(rows)[0])
     return key[first], planes[first]
 
 

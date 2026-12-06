@@ -182,9 +182,9 @@ _FADE_MIN_SINE = 0.25
 #: angle of a point the tolerance from the edge's line.
 _CULL_ANGLE = 1e-3
 #: Set by the tests: where paths over two edges are culled before they are sought
-#: (EdgeDiffraction._pair_geometry with ``cull``, EdgeFade._ways_sought), they are all
-#: sought as well, and none culled may be found (nor, in _pair_geometry, the others come
-#: out other than they do sought with them, bit for bit).
+#: (EdgeDiffraction._pair_ways with ``cull``, EdgeFade._ways_sought), they are all
+#: sought as well, and none culled may be found (nor, in _pair_ways, the others come
+#: out other than they do sought with them, bit for bit; their legs are each row's own).
 _CHECK_CULLS = False
 #: An edge goes on in another one at an end within this angle (degrees) of its line; a
 #: face whose normal lies within _CLOSING_DEG of the edge's line closes the end it holds.
@@ -214,6 +214,13 @@ _LEGENDRE = (
     0.5 * np.polynomial.legendre.leggauss(12)[1],
 )
 _LAGUERRE = np.polynomial.laguerre.laggauss(12)
+#: Values of :func:`_weighted_tail` taken at once: its quadratures' (n, 12) arrays then
+#: stay in the processor's cache.
+_TAIL_BLOCK = 1 << 15
+#: Values of :func:`fresnel_tail`, :func:`transition` and the wedge coefficient's terms
+#: (:func:`_cot_transition`) taken at once, so that their working arrays stay in the
+#: processor's cache.
+_VALUE_BLOCK = 1 << 15
 
 
 # -- the transition function --------------------------------------------------------
@@ -226,8 +233,22 @@ def fresnel_tail(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     Power series below z = 3.5 and the asymptotic expansion above, good to about 1e-8
     where they meet and better elsewhere; computing the tails directly keeps their
     accuracy for large z.
+
+    Each value is its own, whatever values are taken with it, and they are taken
+    :data:`_VALUE_BLOCK` at a time: the series takes the terms its largest value needs,
+    and each term past those a value needs (t^m / m! under 1e-18 t / (m + 1), times
+    1 / (2m + 1)) is below a quarter of the last place of that value's sums, which it
+    leaves as they are.
     """
     z = np.asarray(z, dtype=float)
+    if z.size > _VALUE_BLOCK:
+        flat = z.ravel()
+        c, s = np.empty(flat.shape), np.empty(flat.shape)
+        for a in range(0, flat.size, _VALUE_BLOCK):
+            c[a : a + _VALUE_BLOCK], s[a : a + _VALUE_BLOCK] = fresnel_tail(
+                flat[a : a + _VALUE_BLOCK]
+            )
+        return c.reshape(z.shape), s.reshape(z.shape)
     c = np.empty_like(z)
     s = np.empty_like(z)
     small = z < _SERIES_LIMIT
@@ -284,8 +305,15 @@ def _auxiliary(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def transition(x: np.ndarray) -> np.ndarray:
     """The UTD transition function F(X) = 2j sqrt(X) e^(jX) times the integral of
     e^(-j t^2) from sqrt(X) to infinity, for X >= 0. It rises from 0 at X = 0 to 1 for
-    large X, where the diffracted wave no longer depends on the shadow boundary."""
+    large X, where the diffracted wave no longer depends on the shadow boundary. Each
+    value is its own (:func:`fresnel_tail`); they are taken :data:`_VALUE_BLOCK` at a
+    time."""
     x = np.asarray(x, dtype=float)
+    if x.size > _VALUE_BLOCK:
+        flat, out = x.ravel(), np.empty(x.size, dtype=complex)
+        for a in range(0, flat.size, _VALUE_BLOCK):
+            out[a : a + _VALUE_BLOCK] = transition(flat[a : a + _VALUE_BLOCK])
+        return out.reshape(x.shape)
     z = np.sqrt(2.0 * x / np.pi)
     out = np.empty(x.shape, dtype=complex)
     small = z < _SERIES_LIMIT
@@ -368,7 +396,16 @@ def _boundary_distance(n: np.ndarray, beta: np.ndarray, sigma: float) -> np.ndar
 
 
 def _cot_transition(n, eps, kl, side) -> np.ndarray:
+    """The terms of :func:`wedge_terms`, each its own, :data:`_VALUE_BLOCK` at a time."""
     n, eps, kl, side = np.broadcast_arrays(n, eps, kl, side)
+    if n.size > _VALUE_BLOCK:
+        flat = [value.ravel() for value in (n, eps, kl, side)]
+        out = np.empty(n.size, dtype=complex)
+        for a in range(0, n.size, _VALUE_BLOCK):
+            out[a : a + _VALUE_BLOCK] = _cot_transition(
+                *(value[a : a + _VALUE_BLOCK] for value in flat)
+            )
+        return out.reshape(n.shape)
     x = 2.0 * kl * np.sin(0.5 * eps) ** 2
     near = np.abs(eps) < _ON_BOUNDARY
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -1279,7 +1316,7 @@ def _fresnel_tail_share(u: np.ndarray) -> np.ndarray:
     return (tail_c - 1j * tail_s) / (1.0 - 1j)
 
 
-def _weighted_tail(u: np.ndarray, v: np.ndarray) -> np.ndarray:
+def _weighted_tail(u: np.ndarray, v: np.ndarray, at: np.ndarray | None = None) -> np.ndarray:
     """The integral of exp(-j pi t^2 / 2) / (t^2 + v^2) from ``u`` >= 0 to infinity over
     that along the whole line, for ``v`` >= 0 (shaped like ``u``): 1/2 at u = 0, the
     Fresnel integral's share (:func:`_fresnel_tail_share`) for large v, and for v = 0
@@ -1293,8 +1330,33 @@ def _weighted_tail(u: np.ndarray, v: np.ndarray) -> np.ndarray:
     pi (f(p) + f(q) - 2 f(p) f(q)), (W(q, p) / pi - f(q) (1 - 2 f(p))) / (2 f(p)) for
     q > p. Elsewhere along the path of steepest descent from q, t^2 = q^2 - j s, by
     Gauss-Laguerre quadrature. Good to about 1e-8, as the Fresnel integrals are.
+
+    Each value is its own, whatever values are taken with it: each quadrature is a sum
+    over its value's row, and :func:`fresnel_tail` gives each value its own. The values
+    are taken :data:`_TAIL_BLOCK` at a time. With ``at`` (integers shaped like ``v``),
+    value i is that for u.flat[at[i]]: the steepest descent's square roots, which depend
+    on u alone, are then taken once for each u that a block's values ask for.
     """
-    u, v = np.broadcast_arrays(np.asarray(u, dtype=float), np.asarray(v, dtype=float))
+    u, v = np.asarray(u, dtype=float), np.asarray(v, dtype=float)
+    if at is None:
+        u, v = np.broadcast_arrays(u, v)
+        values = u.ravel()
+    else:
+        every, at = u.ravel(), np.asarray(at).ravel()
+    shape, v = v.shape, v.ravel()
+    out = np.empty(v.size, dtype=complex)
+    for a in range(0, v.size, _TAIL_BLOCK):
+        b = slice(a, a + _TAIL_BLOCK)
+        if at is None:
+            out[b] = _tail_block(values[b], v[b], None, None)
+        else:
+            out[b] = _tail_block(every[at[b]], v[b], at[b], every)
+    return out.reshape(shape)
+
+
+def _tail_block(u: np.ndarray, v: np.ndarray, at, every) -> np.ndarray:
+    """:func:`_weighted_tail` of the values ``u`` and ``v`` (n,), ``u`` being
+    ``every[at]`` where ``at`` is given."""
     q, p = math.sqrt(0.5 * np.pi) * u, math.sqrt(0.5 * np.pi) * v
     out = np.empty(u.shape, dtype=complex)
 
@@ -1315,16 +1377,33 @@ def _weighted_tail(u: np.ndarray, v: np.ndarray) -> np.ndarray:
         rest = _fresnel_tail_share(u[high]) * (1.0 - 2.0 * whole)
         out[high] = (owen(q[high], p[high]) / np.pi - rest) / (2.0 * whole)
     if far.any():
-        square = (q[far] ** 2)[:, None] - 1j * _LAGUERRE[0]
-        along = products.product(
-            -0.5j / (np.sqrt(square) * (square + (p[far] ** 2)[:, None])), _LAGUERRE[1]
-        )
+        nodes = 1j * _LAGUERRE[0]  # t^2 = q^2 - j s at these s
+        if at is None:
+            root = np.sqrt((q[far] ** 2)[:, None] - nodes)
+        else:
+            # Once for each u asked for: a block's values ask for few, close together.
+            ask = at[far]
+            first = ask.min()
+            asked = np.zeros(ask.max() - first + 1, dtype=bool)
+            asked[ask - first] = True
+            which = np.flatnonzero(asked)
+            roots = np.empty((len(asked), len(nodes)), dtype=complex)
+            mine = math.sqrt(0.5 * np.pi) * every[which + first]
+            roots[which] = np.sqrt((mine**2)[:, None] - nodes)
+            root = roots[ask - first]
+        # t^2 + p^2 = (q^2 + p^2) - j s. Named, as the roots are, so that the product
+        # takes them in this order (numpy may reuse a temporary operand, and then swaps
+        # the operands of a product, whose fused multiply-adds round in their order).
+        plus = (q[far] ** 2 + p[far] ** 2)[:, None] - nodes
+        along = products.product(-0.5j / (root * plus), _LAGUERRE[1])
         phase = np.exp(-1j * (q[far] ** 2 + p[far] ** 2))
         out[far] = phase * p[far] * along / (2.0 * np.pi * _fresnel_tail_share(v[far]))
     return out
 
 
-def _cumulative(u: np.ndarray, boundary: np.ndarray | None = None) -> np.ndarray:
+def _cumulative(
+    u: np.ndarray, boundary: np.ndarray | None = None, at: np.ndarray | None = None
+) -> np.ndarray:
     """The integral of exp(-j pi t^2 / 2) from minus infinity to ``u`` over its total: how
     much of a path over an endless edge the edge gives up to ``u`` past the point the
     path touches, in the argument of the Fresnel integral along it.
@@ -1336,12 +1415,16 @@ def _cumulative(u: np.ndarray, boundary: np.ndarray | None = None) -> np.ndarray
     comes from the edge within about v of the point only: on the boundary from the point
     itself (0 before it, 1 past it), so that a finite edge's term keeps all of its step
     there while the point lies on the edge and has none once it lies past an end. Far
-    from the boundary the weight is flat, which leaves the Fresnel integral."""
+    from the boundary the weight is flat, which leaves the Fresnel integral. With ``at``
+    (integers shaped like ``boundary``), value i is that for u.flat[at[i]]
+    (:func:`_weighted_tail`)."""
     u = np.asarray(u, dtype=float)
     if boundary is None:
         tail = _fresnel_tail_share(np.abs(u))
     else:
-        tail = _weighted_tail(np.abs(u), boundary)
+        tail = _weighted_tail(np.abs(u), boundary, at)
+        if at is not None:
+            u = u.ravel()[at]
     return np.where(u >= 0.0, 1.0 - tail, tail)
 
 
@@ -1404,29 +1487,44 @@ def along_edge(
         inside = np.stack([~before, ~after], axis=-1)[:, None, :]
     if fade.ndim == 2:
         fade = fade[:, None, :]
+    # Paths with a value that is not finite take every end (a window of 0 keeps it).
+    odd = ~np.isfinite(scale).reshape(len(t_k), -1).all(axis=1)
+    if boundary is not None:
+        odd |= ~np.isfinite(boundary).reshape(len(t_k), -1).all(axis=1)
 
-    def beyond(distance, end):
+    def beyond(distance, end, rows):
         """(C, W or 1, B, M) what the line gives further than ``distance`` (C,) from the
-        point the path touches, as the end ``end`` of the edge counts it."""
+        point the path touches, as the end ``end`` of the edge counts it, for the paths
+        ``rows`` (C,) and the odd ones: 0 for the rest, whose window there is 0."""
+        rows = rows | odd
         u = distance[:, None, None] * scale
-        plain = _cumulative(-u)[:, None]
         if alone is None or not alone[..., end].any():
-            return plain
-        own = alone[..., end]
-        out = np.broadcast_to(plain, boundary.shape).copy()
-        out[own] = _cumulative(-np.broadcast_to(u[:, None], boundary.shape)[own], boundary[own])
+            out = np.zeros((len(u), 1, *u.shape[1:]), dtype=complex)
+            out[rows, 0] = _cumulative(-u[rows])
+            return out
+        own = alone[..., end] & rows[:, None]
+        out = np.zeros(boundary.shape, dtype=complex)
+        plain = rows & ~own.all(axis=1)
+        out[plain] = _cumulative(-u[plain])[:, None]
+        # Each path's u for each of its waves: its four terms share it.
+        at = np.broadcast_to(np.arange(u.size).reshape(u.shape)[:, None], boundary.shape)
+        out[own] = _cumulative(-u, boundary[own], at[own])
         if at_end is not None:
             there = own & ~np.isnan(at_end[..., end])
             out[there] = (1.0 - at_end[..., end])[there][:, None, None]
         return out
 
     w_a, w_b = fade[..., 0, None, None], fade[..., 1, None, None]  # (C, W, 1, 1)
-    # What each end takes off a whole line's 1: its integral's part and its hard stop's.
-    off_a = w_a * beyond(t_k, 0) + (1.0 - w_a) * ~inside[..., 0, None, None]
-    off_b = w_b * beyond(length - t_k, 1) + (1.0 - w_b) * ~inside[..., 1, None, None]
     on = ~(before | after)
-    out = 1.0 - off_a * np.where(on[:, None, None, None], window(t_k), 1.0)
-    out = out - off_b * np.where(on[:, None, None, None], window(length - t_k), 1.0)
+    window_a, window_b = fade_window(t_k, reach), fade_window(length - t_k, reach)
+    # What each end takes off a whole line's 1: its integral's part and its hard stop's.
+    # A path on the edge whose window at an end is 0 takes nothing off there.
+    beyond_a = beyond(t_k, 0, ~on | (window_a != 0.0))
+    beyond_b = beyond(length - t_k, 1, ~on | (window_b != 0.0))
+    off_a = w_a * beyond_a + (1.0 - w_a) * ~inside[..., 0, None, None]
+    off_b = w_b * beyond_b + (1.0 - w_b) * ~inside[..., 1, None, None]
+    out = 1.0 - off_a * np.where(on[:, None, None, None], window_a[:, None, None, None], 1.0)
+    out = out - off_b * np.where(on[:, None, None, None], window_b[:, None, None, None], 1.0)
     if closed is not None:
         # The image of the far end, beyond the end a face closes.
         for end, image, far in ((0, -length, w_b), (1, 2.0 * length, w_a)):
@@ -1434,8 +1532,10 @@ def along_edge(
             if not mirrored.any():
                 continue
             gap = np.abs(image - t_k)
-            off = far * beyond(gap, 1 - end) * mirrored[:, None, None, None]
-            out = out - off * window(gap)
+            window_gap = fade_window(gap, reach)
+            mine = beyond(gap, 1 - end, mirrored & (window_gap != 0.0))
+            off = far * mine * mirrored[:, None, None, None]
+            out = out - off * window_gap[:, None, None, None]
     past = np.where(before, -t_k, np.where(after, t_k - length, 0.0))
     out = out * np.where(on[:, None, None, None], 1.0, window(past))
     return out[:, 0] if squeeze else out
@@ -3874,7 +3974,21 @@ class EdgeDiffraction:
         :meth:`_chain_clear` takes them. With ``edge_paths``, ``found`` is ``ok`` before
         the legs are tested; with ``cull`` too, the paths :meth:`_pair_reachable` rules
         out are not sought: they are not found, and their other values are those of a
-        path touching both lines at their starts."""
+        path touching both lines at their starts.
+
+        :meth:`_pair_ways` finds the paths, and :meth:`_pair_legs` tests their legs."""
+        geometry = self._pair_ways(e1, e2, source, listener, max_delay_s, planes, cull)
+        if not self._pair_legs(geometry, source, listener, planes, through, past):
+            return None
+        return geometry
+
+    def _pair_ways(
+        self, e1, e2, source, listener, max_delay_s: float, planes=None, cull: bool = False
+    ) -> dict:
+        """The paths of :meth:`_pair_geometry` before their legs are tested: ``ok`` before
+        that (``found`` the same, with ``edge_paths``), ``reflected`` and ``faces`` None.
+        With ``edge_paths`` each row's values are its own, whatever rows are taken with
+        it, and its legs' too (:meth:`_pair_legs`)."""
         model, edges = self.model, self.edges
         tolerance = _TOLERANCE * self.size
         d1, d2 = edges.direction[e1], edges.direction[e2]
@@ -4005,8 +4119,57 @@ class EdgeDiffraction:
         screen_1 = np.isclose(edges.wedge[e1], 2.0) & on_1
         screen_2 = np.isclose(edges.wedge[e2], 2.0) & on_2
         ok &= ~(screen_1 & ~on_2) & ~(screen_2 & ~on_1)
-        reflected = faces = None
-        found = ok.copy() if self.edge_paths else None
+        geometry = {
+            "e1": e1,
+            "e2": e2,
+            "d1": d1,
+            "d2": d2,
+            "t1": t1,
+            "t2": t2,
+            "t_line1": t_line1,
+            "t_line2": t_line2,
+            "p1": p1,
+            "p2": p2,
+            "r0": r0,
+            "r1": r1,
+            "r2": r2,
+            "rho_21": rho_21,
+            "phi_21": phi_21,
+            "rho_12": rho_12,
+            "phi_12": phi_12,
+            "ok": ok,
+            "source_side": source_side,
+            "listener_side": listener_side,
+            "p21": p21,
+            "p12": p12,
+            "d21": d21,
+            "between": between,
+            "reflected": None,
+            "faces": None,
+        }
+        if self.edge_paths:
+            found = ok.copy()
+            geometry.update(reach1=reach1, reach2=reach2, past1=past1, past2=past2, found=found)
+        if _CHECK_CULLS and sought is not None:
+            every = self._pair_ways(e1, e2, source, listener, max_delay_s, planes)
+            culled = np.ones(len(e1), dtype=bool)
+            culled[sought] = False
+            assert not every["found"][culled].any(), "a path culled is found"
+            for name, value in geometry.items():
+                if value is not None and np.ndim(value) and len(value) == len(e1):
+                    assert np.array_equal(
+                        np.asarray(value)[sought], np.asarray(every[name])[sought], equal_nan=True
+                    ), f"{name} of a path sought changes with the paths culled"
+        return geometry
+
+    def _pair_legs(self, geometry, source, listener, planes=None, through=None, past=None) -> bool:
+        """Tests the legs of the paths ``geometry`` (from :meth:`_pair_ways`, off
+        ``planes``; ``through`` and ``past`` as :meth:`_pair_geometry` takes them): its
+        ``ok`` in place, and with planes its ``reflected`` and ``faces``. False where,
+        without planes, no path is left before a leg is tested."""
+        model, tolerance = self.model, _TOLERANCE * self.size
+        e1, e2, t1, t2, p1, p2 = (geometry[key] for key in ("e1", "e2", "t1", "t2", "p1", "p2"))
+        ok = geometry["ok"]
         if planes is None:
             # Unobstructed, with rays from just off each edge, as for one edge.
             starts = [self._ray_starts(e, t, p)[0] for p, t, e in ((p1, t1, e1), (p2, t2, e2))]
@@ -4021,7 +4184,7 @@ class EdgeDiffraction:
             ):
                 rows = np.flatnonzero(ok)
                 if len(rows) == 0:
-                    return None
+                    return False
                 if leg == 1:
                     ok[rows] = _clear_along(model, a[rows], b[rows], tolerance, holding[rows])
                 else:
@@ -4057,49 +4220,8 @@ class EdgeDiffraction:
                         functools.partial(_kept_from, past[2], rows),
                     ),
                 )
-        geometry = {
-            "e1": e1,
-            "e2": e2,
-            "d1": d1,
-            "d2": d2,
-            "t1": t1,
-            "t2": t2,
-            "t_line1": t_line1,
-            "t_line2": t_line2,
-            "p1": p1,
-            "p2": p2,
-            "r0": r0,
-            "r1": r1,
-            "r2": r2,
-            "rho_21": rho_21,
-            "phi_21": phi_21,
-            "rho_12": rho_12,
-            "phi_12": phi_12,
-            "ok": ok,
-            "source_side": source_side,
-            "listener_side": listener_side,
-            "p21": p21,
-            "p12": p12,
-            "d21": d21,
-            "between": between,
-            "reflected": reflected,
-            "faces": faces,
-        }
-        if self.edge_paths:
-            geometry.update(reach1=reach1, reach2=reach2, past1=past1, past2=past2, found=found)
-        if _CHECK_CULLS and sought is not None:
-            every = self._pair_geometry(
-                e1, e2, source, listener, max_delay_s, planes, through=through, past=past
-            )
-            culled = np.ones(len(e1), dtype=bool)
-            culled[sought] = False
-            assert not every["found"][culled].any(), "a path culled is found"
-            for name, value in geometry.items():
-                if value is not None and np.ndim(value) and len(value) == len(e1):
-                    assert np.array_equal(
-                        np.asarray(value)[sought], np.asarray(every[name])[sought], equal_nan=True
-                    ), f"{name} of a path sought changes with the paths culled"
-        return geometry
+            geometry["reflected"], geometry["faces"] = reflected, faces
+        return True
 
     def _pair_reachable(
         self, e1, e2, source_side, far, start2, d21, between, max_delay_s: float, past_ends
