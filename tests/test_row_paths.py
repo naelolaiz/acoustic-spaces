@@ -9,7 +9,13 @@ from acoustic_spaces import Room, Scene, simulate
 from acoustic_spaces.engine import reweight, rows
 from acoustic_spaces.engine.coherent import total_energy
 from acoustic_spaces.engine.coverage import coverage_map
-from acoustic_spaces.engine.diffraction import FADE_REACH, FADE_TAPER, _fade_reach, fade_window
+from acoustic_spaces.engine.diffraction import (
+    FADE_REACH,
+    FADE_TAPER,
+    MIN_RELATIVE_ENERGY,
+    _fade_reach,
+    fade_window,
+)
 from acoustic_spaces.engine.impedance import fit_admittance
 from acoustic_spaces.engine.model import TraceModel
 from acoustic_spaces.engine.refracted import WAVE_MIN_RANGE
@@ -211,17 +217,27 @@ def _two_buildings(back: float) -> list:
 def test_a_building_under_the_source_reaches_back_to_its_wall(asked) -> None:
     """The row is given as the solver takes it: a building under the source from its
     wall behind the source. The path over that wall's top, which the way does not
-    cross, stays beside the solver's."""
+    cross, stays beside the solver's. With edge_paths (EarlyStage._edge_paths) the floor
+    of the paths over edges is a fade (diffraction.floor_weights), which keeps part of
+    that path's twin off the ground past the far roof (0.68 of the floor as kept)."""
     row = [(-6.0, 4.0, 6.0), (6.0, 10.0, 6.0)]
     on_roof = {"listener": (15.0, 0.0, 5.5), "barriers": (), "source": (0.0, 0.0, 6.5)}
     room = Room.from_scene(scene(buildings=_two_buildings(-6.0), **on_roof))
     paths = early_paths(room)
     assert [call["obstacles"] for call in asked] == [row] * 2
-    # The one path left with energy in the solver's bands beside its own goes over the
-    # edge of the roof 6 m behind the source, 27 dB and more under the solver's.
-    left = np.flatnonzero(paths.energy[:, :2].any(axis=1) & (paths.edge != ROW))
+    # The one path left with energy in the solver's bands beside its own that carries
+    # the floor of the paths over edges or more goes over the edge of the roof 6 m behind
+    # the source, 27 dB and more under the solver's. Paths under the floor are there only
+    # with edge_paths, whose fade keeps part of them by its definition (the twin above):
+    # they go over that edge too.
+    squared = np.sum(np.subtract(on_roof["listener"], on_roof["source"]) ** 2)
+    floor = MIN_RELATIVE_ENERGY / (4.0 * np.pi * squared)
+    heard = paths.energy[:, :2].any(axis=1) & (paths.edge != ROW)
+    whole = paths.energy.max(axis=1) >= floor
+    left = np.flatnonzero(heard & whole)
     assert len(left) == 1 and len(paths.faces[left[0]]) == 0
-    np.testing.assert_allclose(paths.points[left[0]][1], [-6.0, 0.0, 6.0], atol=1e-9)
+    for i in np.flatnonzero(heard):
+        np.testing.assert_allclose(paths.points[i][1], [-6.0, 0.0, 6.0], atol=1e-9)
     carrier = np.flatnonzero(paths.edge == ROW)[0]
     assert np.all(paths.energy[left[0], :2] < 10.0**-2.7 * paths.energy[carrier, :2])
     own = own_level(room, solver_of(room), [0, 1], None, 6.5, 15.0, 5.5, row)

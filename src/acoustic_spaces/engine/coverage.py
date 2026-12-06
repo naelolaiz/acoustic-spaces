@@ -1024,6 +1024,8 @@ def _trace_part(
         edge_paths=sim.early._edge_paths,
     )
     found, straight = [], []
+    # With edge_paths, each point's paths over edges that the floor fades out.
+    faded: list[np.ndarray | None] | None = None if diffraction is None else []
     diffracted = 0
     for k in range(len(grid)):
         paths = early_stage.find_paths(
@@ -1043,6 +1045,7 @@ def _trace_part(
         straight.append(paths)
         if diffraction is not None:
             paths = diffraction.apply(grid.points[k], paths, float(cutoff[k]))
+            faded.append(diffraction.faded)
             diffracted += int(paths.diffracted.sum())
         found.append(_unturned(paths))
     refraction = refraction_for(
@@ -1063,7 +1066,8 @@ def _trace_part(
     )
     if refraction is not None:
         say(f"{label}: paths bent by the wind and the temperature")
-        found = [_unturned(p) for p in refraction.apply(grid.points, straight, found, cutoff)]
+        bent = refraction.apply(grid.points, straight, found, cutoff, faded)
+        found = [_unturned(p) for p in bent]
         # The response starts when the bent direct sound arrives.
         onset = direct_times(onset, found)
     if model.plants is not None:

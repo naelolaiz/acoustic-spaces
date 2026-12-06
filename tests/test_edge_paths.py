@@ -32,7 +32,9 @@ and the fade's paths over two edges are the same whether the paths over one edge
 on one side of their edge or on both. The paths over three edges that carry the cuts of
 the paths over two (their closure) are those whose third edge lies across the way near
 the boundary where it cuts it, alike both ways round, changing only where one of their
-own edges moves; their closure is the same in blocks as in one."""
+own edges moves; their closure is the same in blocks as in one. In wind the paths over
+edges that the floor fades out keep their legs and ask the parabolic equation for
+nothing; those the solver for whole rows takes under the floor take the runs."""
 
 from __future__ import annotations
 
@@ -63,6 +65,7 @@ from acoustic_spaces.engine.diffraction import (
     _screen_frames,
     _subset,
     band_frequencies,
+    energy_floor,
     find_edges,
     floor_weights,
 )
@@ -3754,6 +3757,187 @@ def test_without_the_floor_the_edge_diffraction_returns_its_paths_below_it_too(
         assert len(ours) == len(out) or not ours
         for i, value in zip(keep if ours else [], theirs, strict=True):
             np.testing.assert_array_equal(ours[i], value, err_msg=name)
+
+
+def test_simulate_early_paths_and_maps_give_the_paths_the_floor_fades_to_the_wind(
+    monkeypatch,
+) -> None:
+    """simulate(), early_paths() and coverage_map() give the paths bent by the wind and
+    the temperature each listener's paths over edges that the floor fades out
+    (_Diffraction.faded, Refraction.plan's faded) with the switch on
+    (EarlyStage._edge_paths), and none with it off: the barrier and the shed of
+    tests/test_barriers_in_wind.py's who-asks test in wind, first_order, with what
+    Refraction._listener takes recorded and the parabolic equation not run. Each of
+    them gives some such paths."""
+    from test_barriers_in_wind import scene as windy_scene
+
+    from acoustic_spaces.engine import parabolic, refracted
+    from acoustic_spaces.engine.coverage import coverage_map
+    from acoustic_spaces.scene import Coverage
+
+    seen = []
+    listener_of = refracted.Refraction._listener
+
+    def listener(self, k, at, straight, paths, cutoff, faded=None):
+        seen.append((len(paths), faded if faded is None else (faded, np.asarray(paths.edge))))
+        return listener_of(self, k, at, straight, paths, cutoff, faded)
+
+    def march(frequencies, speed, impedance, zs, ranges, heights, top, **options):
+        return np.ones((len(np.atleast_1d(frequencies)), len(ranges)), dtype=complex)
+
+    monkeypatch.setattr(refracted.Refraction, "_listener", listener)
+    monkeypatch.setattr(parabolic, "march", march)
+    monkeypatch.delenv("ACOUSTIC_SPACES_EDGE_PATHS", raising=False)
+    building = {
+        "name": "shed",
+        "footprint": [[-25, -5], [-35, -5], [-35, 5], [-25, 5]],
+        "height": 6,
+    }
+    listeners = ((40.0, 0.0, 1.5), (30.0, 60.0, 1.5))
+    for switch in (False, True):
+        room = Room.from_scene(
+            windy_scene(listeners=listeners, buildings=[building], diffraction="first_order")
+        )
+        assert room.scene.simulation.early._edge_paths is False
+        room.scene.simulation.early._edge_paths = switch
+        calls = [
+            lambda room=room: simulate(room, threads=1),
+            lambda room=room: early_paths(room, listener="l1", threads=1),
+            lambda room=room: coverage_map(room, settings=Coverage(spacing=60.0, rays=200)),
+        ]
+        for call in calls:
+            call()
+            assert seen
+            given = [entry for _, entry in seen]
+            if not switch:
+                assert given == [None] * len(seen)
+            else:
+                for count, (faded, edge) in seen:
+                    assert faded.dtype == bool and len(faded) <= count
+                    assert np.all(edge[: len(faded)][faded] >= 0)
+                assert any(faded.any() for faded, _ in given)
+            seen.clear()
+
+
+def test_with_edge_paths_the_paths_over_edges_under_the_floor_ask_for_no_runs_in_wind(
+    monkeypatch,
+) -> None:
+    """The barrier and the shed of tests/test_barriers_in_wind.py's who-asks test in wind
+    (second_order, its first two listeners), with the switch on (EarlyStage._edge_paths)
+    and the parabolic equation recorded, not run: some paths over edges come to the
+    weather under the floor, which its fade keeps in part (floor_weights), and they keep
+    their legs (Refraction._faded): the requests for runs behind barriers and round ends,
+    and the runs, are those of the floor as a step. With them in the planning, listener
+    1 asked a second time behind the barrier, for three paths over the shed's front edge
+    past its end at 0.15 to 0.25 of the floor, and both listeners for two more ways round
+    ends: 120 runs and 1520 frequencies for 74 and 948."""
+    from test_barriers_in_wind import scene as windy_scene
+
+    from acoustic_spaces.engine import parabolic, refracted
+
+    def run(step: bool) -> tuple[list, list, int]:
+        runs, asked = [], []
+
+        def march(frequencies, speed, impedance, zs, ranges, heights, top, **options):
+            weather = bool(np.ptp(speed(np.array([0.0, 5.0, 50.0]))) > 0.0)
+            count = len(np.atleast_1d(frequencies))
+            runs.append((count, tuple(ranges), repr(options.get("obstacles")), weather))
+            return np.ones((count, len(ranges)), dtype=complex)
+
+        def barrier(self, request, pressures, parts):
+            asked.append(("barrier", request.listener, repr(request.cuts)))
+            return place_barrier(self, request, pressures, parts)
+
+        def ends(self, request, pressures, parts):
+            asked.append(("ends", request.listener, len(request.ways)))
+            return place_ends(self, request, pressures, parts)
+
+        faded = [0]
+
+        def quiet(paths, given):
+            out = faded_of(paths, given)
+            faded[0] += int(out.sum())
+            return out
+
+        with monkeypatch.context() as patch:
+            patch.setattr(parabolic, "march", march)
+            patch.setattr(refracted.Refraction, "_place_barrier", barrier)
+            patch.setattr(refracted.Refraction, "_place_ends", ends)
+            patch.setattr(refracted.Refraction, "_faded", staticmethod(quiet))
+            if step:
+
+                def weights(energy, floor):
+                    return (energy.max(axis=1, initial=0.0) >= floor).astype(float)
+
+                patch.setattr(diffraction, "floor_weights", weights)
+                patch.setattr(edge_fade, "floor_weights", weights)
+            building = {
+                "name": "shed",
+                "footprint": [[-25, -5], [-35, -5], [-35, 5], [-25, 5]],
+                "height": 6,
+            }
+            listeners = ((40.0, 0.0, 1.5), (30.0, 60.0, 1.5))
+            room = Room.from_scene(
+                windy_scene(listeners=listeners, buildings=[building], diffraction="second_order")
+            )
+            room.scene.simulation.early._edge_paths = True
+            simulate(room)
+        return runs, sorted(asked), faded[0]
+
+    place_barrier = refracted.Refraction._place_barrier
+    place_ends = refracted.Refraction._place_ends
+    faded_of = refracted.Refraction._faded
+    runs, asked, faded = run(step=False)
+    runs_step, asked_step, faded_step = run(step=True)
+    assert faded >= 10 and faded_step == 0
+    assert asked == asked_step
+    assert sorted(runs) == sorted(runs_step)
+    assert len(runs) == 74 and sum(run[0] for run in runs) == 948
+
+
+def test_with_edge_paths_the_paths_the_solver_takes_under_the_floor_take_the_wind() -> None:
+    """Behind the long barrier of tests/test_row_paths.py's weather test in wind, with
+    the solver for whole rows and the switch on (EarlyStage._edge_paths): the solver
+    takes the plane's paths over the top down by its share, three of them under the
+    floor of the paths over edges, but the floor did not fade those (the diffraction
+    tells them before the solver, _Diffraction.faded), so they take the weather's
+    effect with the rest of the plane, the same in each band for all of them."""
+    from test_row_paths import WINDY
+    from test_row_paths import scene as row_scene
+
+    place = {"listener": (40.0, 0.0, 1.5), "band": 500, "barrier_frequencies": 8}
+    found = {}
+    for wind in (False, True):
+        room = Room.from_scene(
+            row_scene(**place, rows="solver", atmosphere=WINDY if wind else None)
+        )
+        room.scene.simulation.early._edge_paths = True
+        found[wind] = early_paths(room)
+    still, windy = found[False], found[True]
+    size = float(np.ptp(room.mesh.vertices, axis=0).max())
+    source = np.array(room.scene.sources[0].position, dtype=float)
+    floor = energy_floor(np.array(place["listener"]), source, size)
+    plane = [i for i in range(len(still)) if abs(still.points[i][-2][1]) < 1e-6]
+    under = [i for i in plane if still.edge[i] >= 0 and still.energy[i].max() < floor]
+    assert len(plane) >= 5 and len(under) == 3
+    again = [
+        int(
+            np.flatnonzero(
+                (windy.edge == still.edge[i]) & (windy.distance_m == still.distance_m[i])
+            )[0]
+        )
+        for i in plane
+    ]
+    assert len(set(again)) == len(plane) and len(windy) == len(still)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        effect = windy.energy[again] / still.energy[plane]
+    for band in range(effect.shape[1]):
+        held = still.energy[plane][:, band] > 0.0
+        np.testing.assert_allclose(effect[held, band], effect[held, band][0], rtol=1e-12)
+    # The wind does change those under the floor.
+    held = still.energy[under] > 0.0
+    assert held.any()
+    assert np.all(np.abs(10 * np.log10(effect[[plane.index(i) for i in under]][held])) > 0.05)
 
 
 def test_with_edge_paths_a_path_over_one_edge_of_the_fade_carries_the_terms_that_count(

@@ -20,7 +20,7 @@ from acoustic_spaces.engine import run_size, tuning
 from acoustic_spaces.engine import wave as wave_stage
 from acoustic_spaces.engine.coherent import band_count
 from acoustic_spaces.engine.crests import CrestDiffraction
-from acoustic_spaces.engine.diffraction import EdgeDiffraction, Edges, find_edges
+from acoustic_spaces.engine.diffraction import EdgeDiffraction, Edges, energy_floor, find_edges
 from acoustic_spaces.engine.edge_fade import EdgeFade
 from acoustic_spaces.engine.grazing import apply_grazing
 from acoustic_spaces.engine.model import TraceModel, free_field_energy, plane_kinds
@@ -359,6 +359,16 @@ class _Diffraction:
     #: The solver for whole rows, where it stands for the paths over barriers and
     #: buildings in the vertical plane through the source and a listener.
     rows: RowPaths | None = None
+    #: With the edge diffraction's edge_paths, which of the paths the last :meth:`apply`
+    #: returned (its first ones: the solver for whole rows and the crests add theirs
+    #: after them) the floor of the paths over edges keeps in part as it fades them out
+    #: (:func:`~acoustic_spaces.engine.diffraction.floor_weights`): the paths over edges
+    #: that carry less than the floor in every band once it is applied, before the
+    #: solver takes the plane's paths down by its share. The paths bent by the
+    #: atmosphere leave these with their legs
+    #: (:meth:`~acoustic_spaces.engine.refracted.Refraction.plan`). None without
+    #: edge_paths.
+    faded: np.ndarray | None = field(default=None, init=False)
 
     def apply(
         self, listener: np.ndarray, paths: early_stage.EarlyReflections, max_delay_s: float
@@ -377,6 +387,13 @@ class _Diffraction:
             terms = self.fade.terms(listener, specular, max_delay_s, bent)
         if terms is not None:
             paths = self.fade.join(paths, terms)
+        self.faded = None
+        if self.at_edges is not None and self.at_edges.edge_paths:
+            floor = energy_floor(
+                np.asarray(listener, dtype=float), self.at_edges.source, self.at_edges.size
+            )
+            top = paths.energy.max(axis=1, initial=0.0)
+            self.faded = (np.asarray(paths.edge) >= 0) & ~(top >= floor)
         if self.rows is not None:
             paths = self.rows.apply(listener, paths)
         if self.crests is not None:
@@ -488,7 +505,9 @@ def early_paths(
             edges=None if found is None else found.edges,
         )
         if refraction is not None:
-            paths = refraction.apply(target[None], [straight], [paths], np.array([cutoff]))[0]
+            faded = None if found is None else [found.faded]
+            bent = refraction.apply(target[None], [straight], [paths], np.array([cutoff]), faded)
+            paths = bent[0]
         if model.plants is not None:
             paths = model.plants.attenuate(paths)
         if eddies is not None:
@@ -814,13 +833,17 @@ def simulate(
             max_order=early_cfg.max_order,
             edge_paths=early_cfg._edge_paths,
         )
+        # With edge_paths, each listener's paths over edges that the floor fades out.
+        faded: list[np.ndarray | None] | None = None
         if diffraction is not None:
             whole = "" if diffraction.rows is None else ", whole rows by the solver"
             say(f"{label}: edge diffraction ({early_cfg.diffraction}{whole})")
-            paths = [
-                diffraction.apply(listener_pos[k], paths[k], float(cutoff[k]))
-                for k in range(len(chosen_listeners))
-            ]
+            diffracted, faded = [], []
+            for k in range(len(chosen_listeners)):
+                diffracted.append(diffraction.apply(listener_pos[k], paths[k], float(cutoff[k])))
+                faded.append(diffraction.faded)
+            paths = diffracted
+            del diffracted
             info["edges"] = float(len(diffraction.edges))
             add(info, "diffracted_paths", float(sum(int(p.diffracted.sum()) for p in paths)))
             if diffraction.rows is not None:
@@ -850,8 +873,8 @@ def simulate(
             # source's share of their time; while they wait, other sources are traced, so
             # the timer stops, and what only the paths' search needed is let go, the paths
             # as they were before the bending too (the plan holds what it keeps of them).
-            planned = refraction.plan(listener_pos, straight, paths, cutoff)
-            del candidates, diffraction, straight, paths, refraction
+            planned = refraction.plan(listener_pos, straight, paths, cutoff, faded)
+            del candidates, diffraction, straight, paths, refraction, faded
             add(info, "early_s", time.perf_counter() - started)
             pressures, seconds = yield planned
             started = time.perf_counter() - seconds

@@ -451,6 +451,14 @@ def floor_weights(energy: np.ndarray, floor: float) -> np.ndarray:
     return out
 
 
+def energy_floor(listener: np.ndarray, source: np.ndarray, size: float) -> float:
+    """The floor of the paths over edges at ``listener``: :data:`MIN_RELATIVE_ENERGY` of
+    the direct sound in free field from ``source``, a listener nearer the source than the
+    tolerance of a model ``size`` across counting as that far off it."""
+    squared = max(float(np.sum((listener - source) ** 2)), (_TOLERANCE * size) ** 2)
+    return MIN_RELATIVE_ENERGY / (4.0 * np.pi * squared)
+
+
 def band_frequencies(
     per_band: int | None = None, bands: Resolution = "octave"
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -1994,9 +2002,7 @@ class EdgeDiffraction:
                 if found is not None:
                     rows = slice(start, start + len(found["distance"]))
                     found["energy"][:, self.coherent :] = energy[rows]
-        # The direct sound in free field; a listener on the source counts as just off it.
-        squared = max(float(np.sum((listener - self.source) ** 2)), (_TOLERANCE * self.size) ** 2)
-        floor = MIN_RELATIVE_ENERGY / (4.0 * np.pi * squared)
+        floor = energy_floor(listener, self.source, self.size)
         # Where the edge fade's pieces still join the waves, the floor waits for them.
         later = not floored and clusters is not None
         parts, ids = [paths], [np.arange(len(paths))]

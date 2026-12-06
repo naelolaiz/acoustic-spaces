@@ -473,11 +473,13 @@ class Refraction(Section):
         straight: list[EarlyReflections],
         paths: list[EarlyReflections],
         cutoffs: np.ndarray,
+        faded: list[np.ndarray | None] | None = None,
     ) -> list[EarlyReflections]:
         """The paths to each of ``listeners`` (L, 3) bent by the atmosphere: ``paths``
         as found in still air (the edges' diffraction applied to them), ``straight``
-        the specular ones before that, up to ``cutoffs`` (L,) s."""
-        planned = self.plan(listeners, straight, paths, cutoffs)
+        the specular ones before that, up to ``cutoffs`` (L,) s; ``faded`` as
+        :meth:`plan` takes it."""
+        planned = self.plan(listeners, straight, paths, cutoffs, faded)
         return planned.finish(solve([planned])[0])
 
     def plan(
@@ -486,10 +488,14 @@ class Refraction(Section):
         straight: list[EarlyReflections],
         paths: list[EarlyReflections],
         cutoffs: np.ndarray,
+        faded: list[np.ndarray | None] | None = None,
     ) -> Planned:
         """:meth:`apply` up to the parabolic equation: the paths bent so far and what the
         listeners ask of the equation, which :func:`solve` runs (for several sources at
-        once, sharing what they can) and :meth:`Planned.finish` puts in."""
+        once, sharing what they can) and :meth:`Planned.finish` puts in. ``faded``
+        (edge_paths), for each listener the paths (by row, of its first ones) that the
+        floor of the paths over edges keeps in part as it fades them out, or None: they
+        keep their legs and ask the equation for nothing (:meth:`_faded`)."""
         listeners = np.atleast_2d(np.asarray(listeners, dtype=float))
         cutoffs = np.broadcast_to(np.asarray(cutoffs, dtype=float), (len(listeners),))
         parts: list = [None] * len(listeners)
@@ -500,7 +506,10 @@ class Refraction(Section):
         across = listeners[:, :2] - self.source[:2]
         turn = np.arctan2(across[:, 1], across[:, 0]) - math.atan2(self.wind[1], self.wind[0])
         for k in np.argsort(np.abs(np.angle(np.exp(1j * turn))), kind="stable").tolist():
-            found, asked = self._listener(k, listeners[k], straight[k], paths[k], float(cutoffs[k]))
+            held = None if faded is None else faded[k]
+            found, asked = self._listener(
+                k, listeners[k], straight[k], paths[k], float(cutoffs[k]), held
+            )
             parts[k] = found
             for request in asked:
                 if isinstance(request, _Barrier):
@@ -528,7 +537,7 @@ class Refraction(Section):
 
     # -- one listener ------------------------------------------------------------------
 
-    def _listener(self, k, listener, straight, paths, cutoff):
+    def _listener(self, k, listener, straight, paths, cutoff, faded=None):
         across = listener[:2] - self.source[:2]
         reach = float(np.linalg.norm(across))
         if reach <= 1e-6:
@@ -539,11 +548,14 @@ class Refraction(Section):
         ratio = _ratios(straight, paths)
         groups: dict[tuple, list[int]] = {}
         bent: list[int] = []
+        # The paths over edges the floor keeps in part, which keep their legs.
+        quiet = self._faded(paths, faded)
+        kept: list[int] = []
         # The path of the solver for whole rows, which is in the plane.
         whole: list[int] = []
         for i in range(len(paths)):
             if paths.edge[i] >= 0:
-                bent.append(i)
+                (kept if quiet[i] else bent).append(i)
                 continue
             if paths.edge[i] == ROW:
                 whole.append(i)
@@ -617,6 +629,7 @@ class Refraction(Section):
             # Where no runs hold the row (a listener nearer than the equation goes), the
             # solver's path keeps its legs as the paths over the edges do.
             bent += whole
+        bent += kept
         if bent:
             out.append(self._legs(paths[np.array(sorted(bent))]))
         if ends is not None:
@@ -624,6 +637,25 @@ class Refraction(Section):
             request_ends.part = len(out) - 1
             asked.append(request_ends)
         return out, asked
+
+    @staticmethod
+    def _faded(paths: EarlyReflections, faded: np.ndarray | None) -> np.ndarray:
+        """(n,) which of ``paths`` go over edges and are among ``faded``: those the floor
+        of the paths over edges keeps in part as it fades them out
+        (:func:`~acoustic_spaces.engine.diffraction.floor_weights`), as the diffraction
+        found them (:attr:`~acoustic_spaces.engine.simulate._Diffraction.faded`) before
+        the solver for whole rows and the terrain's crests added theirs after them. They
+        keep their legs (:meth:`_legs`) and take no part in what is asked of the
+        parabolic equation: the runs are those the paths at or over the floor ask for, as
+        with the floor a step, and none are run for paths that carry under it. As such
+        a path rises to the floor, it changes from its legs' level to that of the runs
+        its way takes, not from nothing as with the floor a step. A path the solver for
+        whole rows takes down under the floor is not among them: it takes the runs as it
+        did with the floor a step. None of them without ``faded`` (edge_paths off)."""
+        out = np.zeros(len(paths), dtype=bool)
+        if faded is not None:
+            out[: len(faded)] = faded
+        return out & (np.asarray(paths.edge) >= 0)
 
     def _open_ground(self, k, listener, towards, reach, zr, straight, paths, rows, ratio, cutoff):
         """The paths over the open ground, and the parabolic equation's request."""
