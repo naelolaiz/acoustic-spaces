@@ -127,12 +127,16 @@ from acoustic_spaces.engine import diffraction, edge_paths
 from acoustic_spaces.engine.clusters import Pages, hand_back
 from acoustic_spaces.engine.coherent import ground_factors, reflection_phases
 from acoustic_spaces.engine.diffraction import (
+    _BOUND_SLACK,
+    _FADE_MIN_SINE,
     _NOT_THERE,
     _ON_BOUNDARY,
     _TOLERANCE,
+    FADE_REACH,
     FLOOR_FADE,
     MIN_RELATIVE_ENERGY,
     EdgeDiffraction,
+    _azimuths,
     _clear,
     _face_in_place,
     _fade_reach,
@@ -140,6 +144,8 @@ from acoustic_spaces.engine.diffraction import (
     _image_sources,
     _in_front_of_faces,
     _in_places,
+    _least_incident_angle,
+    _least_term_angles,
     _lying_in,
     _match,
     _merge,
@@ -150,10 +156,13 @@ from acoustic_spaces.engine.diffraction import (
     _reach,
     _reflects_off,
     _replace_energy,
+    _segment_distance,
+    _segments_distance,
     _sequences,
     _share,
     _subset,
     _term_angles,
+    _turned,
     _waves,
     along_edge,
     boundary_angles,
@@ -221,6 +230,14 @@ _FEEDING_MARGIN = 2.0
 #: out reach the bottom of the floor's fade, nor one kept come out other than it does
 #: among all of them, bit for bit. AssertionError where one does.
 _CHECK_BOUND = False
+#: Set by the tests and scripts: with edge_paths, the paths over two edges that
+#: :meth:`EdgeFade._doubles` leaves out before they are sought (:meth:`EdgeFade._sought`)
+#: are sought as well, each in every way of writing it, and so are the others
+#: (:meth:`EdgeFade._check_cone`): the bound :meth:`EdgeFade._double_terms` takes of one
+#: that is found may not exceed its cone (:meth:`EdgeFade._pair_cone`) in any band, nor
+#: one left out reach the bottom of the floor's fade with the margin of a path that a
+#: path over three edges comes on. AssertionError where one does.
+_CHECK_CONE = False
 #: The least n_y of an edge in the weights of the closure (EdgeFade._closure).
 _CLOSURE_FLOOR = 1e-9
 #: The closure evaluates its paths over three edges this many at a time
@@ -1800,7 +1817,9 @@ class EdgeFade:
         (:func:`~acoustic_spaces.engine.edge_paths.chain_keys`) names it once for all the
         pairs that give it, those of the candidate paths first; one with a plane of one
         of an edge's faces next to that edge is left out, as over one edge
-        (:meth:`_singles`): it has the key of the path without the plane. The path over
+        (:meth:`_singles`): it has the key of the path without the plane. With edge_paths
+        and without ``all``, a key whose bound before it is sought misses the bottom of
+        the floor's fade (:meth:`_sought`) is left out, with its pairs. The path over
         the two edges of each key is found with its planes
         (:meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._pair_geometry`),
         and those that are there have their terms (:meth:`_double_terms`), with
@@ -1814,7 +1833,7 @@ class EdgeFade:
         :meth:`_triples`); without edge_paths, those whose bound over their length
         reaches the floor (:meth:`_kept`).
 
-        Returns, for each pair with a key: ``path`` (the candidate path, numbered as
+        Returns, for each pair with a key left in: ``path`` (the candidate path, numbered as
         :meth:`_table` numbers them; for a pair on the way of a path over one edge, the
         candidate path that has that one; -1 on the way of one only the edge diffraction
         tries), ``row`` (its row in ``paths``, -1 where it is not found or there is no
@@ -1844,6 +1863,11 @@ class EdgeFade:
             return None
         pairs, keys = enumerated["pairs"], enumerated["keys"]
         chosen, number = enumerated["chosen"], enumerated["number"]
+        prune = self.edge_paths and not all
+        if prune:
+            chosen, number = self._sought(listener, enumerated, max_delay_s)
+            if not len(chosen):
+                return None
         names = ("path", "at", "edges", "single", "tried", "planes")
         chains = {key: pairs[key][chosen] for key in names}
         chains["key"] = {name: keys[name][chosen] for name in ("edges", "planes", "tau")}
@@ -1869,7 +1893,6 @@ class EdgeFade:
         chains["orders"] = {"chain": key, "planes": other}
         chains["geometry"] = geometry
         chains["exists"] = geometry["ok"]
-        prune = self.edge_paths and not all
         if self.edge_paths:
             # Each is kept but where its bound leaves it out (_double_terms).
             chains["kept"] = np.ones(len(chosen), dtype=bool)
@@ -1980,6 +2003,304 @@ class EdgeFade:
             made = (singles, {"pairs": pairs, "keys": keys, "chosen": chosen, "number": number})
             kept["double_pairs"] = made
         return made[1]
+
+    def _sought(self, listener, enumerated: dict, max_delay_s) -> tuple[np.ndarray, np.ndarray]:
+        """``chosen`` and ``number`` of the pairs ``enumerated`` (:meth:`_double_pairs`) at
+        ``listener`` up to ``max_delay_s``, less the keys whose cone (:meth:`_pair_cone`)
+        misses the bottom of the floor's fade (the floor over FLOOR_FADE) in every band
+        with :data:`_TERMS_MARGIN` times :data:`_FEEDING_MARGIN`: the bound
+        :meth:`_double_terms` takes of the path of such a key, in whatever way it is
+        found, misses it by the margin of one that a path over three edges comes on, so
+        it is not evaluated. Such a key is not sought, so no path over three edges comes
+        on its path either (:meth:`_triples` takes those found). Returns the first pair
+        of each key left in (K',) and each pair's key numbered among those (-1 where it
+        is left out or has none). With :data:`_CHECK_CONE`, :meth:`_check_cone` checks
+        the cones."""
+        pairs, chosen, number = (enumerated[name] for name in ("pairs", "chosen", "number"))
+        chain_edges, planes = pairs["edges"][chosen], pairs["planes"][chosen]
+        bottom = self._floor(listener) / (FLOOR_FADE * _TERMS_MARGIN * _FEEDING_MARGIN)
+        kept = np.zeros(len(chosen), dtype=bool)
+        cones = []
+        for begin in range(0, len(chosen), _CHUNK):
+            part = slice(begin, begin + _CHUNK)
+            cone = self._pair_cone(listener, chain_edges[part], planes[part], max_delay_s)
+            kept[part] = np.mean(cone**2, axis=-1).max(axis=-1, initial=0.0) >= bottom
+            if _CHECK_CONE:
+                cones.append(cone)
+        if _CHECK_CONE:
+            self._check_cone(listener, enumerated, kept, np.concatenate(cones), max_delay_s)
+        renumbered = np.cumsum(kept) - 1
+        own = np.maximum(number, 0)
+        number = np.where((number >= 0) & kept[own], renumbered[own], -1)
+        return chosen[kept], number
+
+    def _pair_cone(self, listener, chain_edges, planes, max_delay_s) -> np.ndarray:
+        """(K, B, M) the cone of each path over the edges ``chain_edges`` (K, 2) off
+        ``planes`` (K, 3, m) at ``listener`` up to ``max_delay_s``: a bound, before it is
+        sought, of the bound :meth:`_double_terms` takes of it (its ways' added) where
+        :meth:`_pair_geometries` finds it, off these planes or in another way of writing
+        it with the same images (:meth:`_other_ways`), its legs clear or not; 0 where it
+        is not found, inf where the cone cannot tell.
+
+        Where it is found the path touches the first edge's line and the second's,
+        unfolded through the planes between, in the spans EdgeDiffraction._pair_spans
+        gives, narrowed by the law of each edge's cone (EdgeDiffraction._pair_narrowed),
+        give or take the tolerance its points move by to an end, and
+        EdgeDiffraction._pair_open does not rule it out (0 where it does): its points lie
+        on two segments, on the first line and on the second. So r0 is at least the
+        source side's distance from the first segment, r2 the far point's from the
+        second, r1 the segments' (:func:`_segments_distance`) and the tolerance (a path
+        found has r1 over it), and R = r0 + r1 + r2 their sum and the source side's
+        distance from the far point; each leg at most the largest at its segment's ends
+        (a distance from a point is convex along a segment) and L = c ``max_delay_s``
+        less the other two's least (0 where R's least is over L). sin1 = rho_s / r0 is at
+        least rho_s over r0's most, sin2 = rho_12 / r1 at least the least distance of the
+        first segment, mirrored on through the planes between, from the second edge's
+        line over r1's most (both clipped to [1e-12, 1], as the head clips them). The
+        second edge's point lies round the first in the arcs of the second segment there
+        (:func:`_azimuths`), the first's round the second in those of the first segment
+        mirrored on, the tolerance and round-off taken in (0 where either has none).
+
+        EdgeDiffraction._pair_bound (with edge_paths) is |amplitude| times the spreading,
+        |radiated| / sqrt(r0 r1 r2 R), times each edge's wedge prefactor 1 / (2 n sqrt(2
+        pi k) sin) and the sum of its terms' bounds (term_bounds), each by the edge's
+        share and a reflection's by its face's factor, times the loss along a face and
+        1/2 on one. |radiated| is at most sqrt(w e^(-air R) / 4 pi), w the source's
+        largest weight (:func:`_largest_weights`; for an array near it
+        :func:`_largest_near_weights` at r0's least, as it falls with the distance), the
+        faces keeping at most all of it; the reflection steps multiply it by phases of
+        magnitude 1 where no plane on the way (by its geometric plane) holds a face with a
+        factor of its own, whose ground factors may exceed 1 (inf where one does). A term's
+        bound times the prefactor is at most |cot(e / 2n)| / (2 n sqrt(2 pi k)) over sin's
+        least, e the least magnitude of its angle over the arcs
+        (:func:`_least_term_angles`; |cot| falls with |e| up to n pi) where that is at
+        least _ON_BOUNDARY; and anywhere at most n (sqrt(2 pi kL) + 2 kL _ON_BOUNDARY)
+        times it, sqrt(G) / 2 (1 + _ON_BOUNDARY sqrt(2 k G / pi)) with kL = k sin^2 G, G1
+        = r0 sqrt(1 + r0 (qa / r1 + (1 - qa) / (r1 + r2))) ((r1 + r2) / R)^(3/2) <= r0
+        sqrt(1 + r0 / r1) and G2 = r2 sqrt(1 + r2 / rho_e) ((r0 + r1) / R)^(3/2) <= r2
+        sqrt(1 + r2 / r1), as rho_e is at least r1; each times 1 + _BOUND_SLACK. A share
+        is 1, but where the edge's point may lie within its fade's reach of a fading end
+        (:func:`_fade_reach` of the legs r and r' on either side, at most FADE_REACH
+        sqrt(pi min(r, r') / k_min) / max(sin's least, _FADE_MIN_SINE)), where it is at
+        most 3/2 at a thin screen's end and at most along_edge_bounds' 1 + (w_a + w_b) /
+        2 + (closed_a w_b + closed_b w_a) / 2 near one (its tails at most tail_bounds',
+        1/2, its windows 1, its fades w 2 at most at a thin screen's end and 1 elsewhere).
+        A face's factor is its reflection's magnitude where it has no factor of its own
+        (its phase has magnitude 1); inf where either edge has a face with one. Where
+        the path may run along a face of either edge (the arcs reach within the
+        tolerance over the least distance of the other edge's segment of the face's
+        plane), the head turns the faces' factors and a screen's sides, the path may go
+        two ways and the loss along the face may exceed 1: inf. Inf too where a side may
+        lie within the rays' reach of the incident wave's boundary, where |a| rho_end
+        rho_edge / (rho_end + rho_edge) <= 2 offset needs |a| <= 2 offset (1 / rho_end +
+        1 / rho_edge's least), a's least magnitude over the arcs being
+        :func:`_least_incident_angle`'s; and where a value is not finite. 1e-4 more
+        covers the round-off of the head's values against these, and the images of the
+        path's other ways of writing it, which differ from these by round-off."""
+        d, model, edges = self.d, self.model, self.edges
+        e1, e2 = chain_edges[:, 0], chain_edges[:, 1]
+        count = len(e1)
+        out = np.zeros((count, *d.wavenumber.shape))
+        tolerance = _TOLERANCE * d.size
+        hearer = np.broadcast_to(np.asarray(listener, dtype=float), (count, 3))
+        source_side = _mirrored(model, np.broadcast_to(d.source, (count, 3)), planes[:, 0])
+        listener_side = _mirrored(model, hearer, planes[:, 2], back=True)
+        between = planes[:, 1]
+        start2 = _mirrored(model, edges.start[e2], between, back=True)
+        d21 = _turned(model, edges.direction[e2], between, back=True)
+        far = _mirrored(model, listener_side, between, back=True)
+        d1 = edges.direction[e1]
+        past_ends = d._goes_past(e1, d21), d._goes_past(e2, _turned(model, d1, between))
+        spans = d._pair_spans(e1, e2, source_side, far, start2, d21, max_delay_s, past_ends)
+        spans = d._pair_narrowed(e1, source_side, far, start2, d21, spans, max_delay_s)
+        rows = np.flatnonzero(d._pair_open(e1, e2, start2, d21, between, spans))
+        if not len(rows):
+            return out
+        e1, e2, d1, start2, d21, between = (a[rows] for a in (e1, e2, d1, start2, d21, between))
+        source_side, listener_side, far = source_side[rows], listener_side[rows], far[rows]
+        low1, high1, low2, high2 = (value[rows] for value in spans)
+        ends1 = [edges.start[e1] + t[:, None] * d1 for t in (low1 - tolerance, high1 + tolerance)]
+        ends2 = [start2 + t[:, None] * d21 for t in (low2 - tolerance, high2 + tolerance)]
+        # The legs' least and most.
+        longest = d.speed_of_sound * max_delay_s * (1.0 + 1e-9) + tolerance
+        r0 = _segment_distance(source_side, *ends1)
+        r2 = _segment_distance(far, *ends2)
+        r1 = np.maximum(_segments_distance(*ends1, *ends2), tolerance)
+        distance = np.maximum(np.linalg.norm(far - source_side, axis=1), r0 + r1 + r2)
+        r0_most = np.maximum(*(np.linalg.norm(p - source_side, axis=1) for p in ends1))
+        r2_most = np.maximum(*(np.linalg.norm(far - q, axis=1) for q in ends2))
+        r1_most = np.max([np.linalg.norm(q - p, axis=1) for p in ends1 for q in ends2], axis=0)
+        r0_most = np.minimum(r0_most, longest - r1 - r2)
+        r1_most = np.minimum(r1_most, longest - r0 - r2)
+        r2_most = np.minimum(r2_most, longest - r0 - r1)
+        # The angles round each edge: the other edge's segment's arcs, and the side's own.
+        _, rho_s, phi_s, _ = edges.frame(e1, source_side)
+        _, rho_r, phi_r, _ = edges.frame(e2, listener_side)
+        arcs1, least1 = _azimuths(edges, e1, *ends2, tolerance)
+        arcs2, least2 = _azimuths(
+            edges, e2, *(_mirrored(model, p, between) for p in ends1), tolerance
+        )
+        n1, n2 = edges.wedge[e1], edges.wedge[e2]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            sin1 = np.clip(rho_s / r0_most, 1e-12, 1.0)
+            sin2 = np.clip(least2 / r1_most, 1e-12, 1.0)
+        unknown = np.zeros(len(rows), dtype=bool)
+        for e, n, arcs, least, phi, rho in (
+            (e1, n1, arcs1, least1, phi_s, rho_s),
+            (e2, n2, arcs2, least2, phi_r, rho_r),
+        ):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                along = tolerance / least * (1.0 + 1e-9) + 1e-9
+                reach = 2.0 * d.offset * (1.0 / rho + 1.0 / least) * (1.0 + 1e-9)
+            low = np.where(np.isnan(arcs[:, :, 0]), np.inf, arcs[:, :, 0]).min(axis=1)
+            high = np.where(np.isnan(arcs[:, :, 1]), -np.inf, arcs[:, :, 1]).max(axis=1)
+            unknown |= (low <= along) | (high >= n * np.pi - along)
+            unknown |= _least_incident_angle(arcs, phi) <= reach
+            unknown |= model.factor_faces(edges.face[e].ravel()).reshape(-1, 2).any(axis=1)
+        faces = np.flatnonzero(model.factor_faces(np.arange(len(model.face_plane))))
+        geometric = model.geometric_plane
+        holding = np.zeros(geometric.max() + 1, dtype=bool)
+        holding[geometric[model.face_plane[faces]]] = True
+        on_way = planes[rows].reshape(len(rows), -1)
+        unknown |= np.any((on_way >= 0) & holding[geometric[np.maximum(on_way, 0)]], axis=1)
+        # Each edge's share and the sum of its terms' bounds by it.
+        k = d.wavenumber[None]  # (1, B, M)
+        tail = 0.5 * (1.0 + _BOUND_SLACK) + 1e-9
+        reflection = np.abs(edges.reflection)
+        sums = []
+        for e, n, arcs, phi, sin, low, high, legs, most in (
+            (
+                e1, n1, arcs1, phi_s, sin1, low1, high1,
+                np.minimum(r0_most, r1_most + r2_most),
+                r0_most * np.sqrt(1.0 + r0_most / r1),
+            ),
+            (
+                e2, n2, arcs2, phi_r, sin2, low2, high2,
+                np.minimum(r0_most + r1_most, r2_most),
+                r2_most * np.sqrt(1.0 + r2_most / r1),
+            ),
+        ):  # fmt: skip
+            fades, closed = d.fades[e] > 0.0, d.closed[e]
+            with np.errstate(invalid="ignore"):
+                reach = FADE_REACH * np.sqrt(np.pi * legs / d.k_min) * (1.0 + 1e-9)
+                reach /= np.maximum(sin, _FADE_MIN_SINE)
+            near = fades[:, 0] & (low - tolerance < reach)
+            near |= fades[:, 1] & (edges.length[e] - high - tolerance < reach)
+            w = np.where(d.two_fade[e], 2.0, 1.0) * fades
+            on = 1.0 + tail * (w[:, 0] + w[:, 1] + closed[:, 0] * w[:, 1] + closed[:, 1] * w[:, 0])
+            share = np.where(near, np.maximum(1.5, on), 1.0)
+            least = _least_term_angles(n, arcs, phi)  # (K, 4)
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                cot = np.abs(1.0 / np.tan(least / (2.0 * n[:, None])))
+                cot = np.where(least >= _ON_BOUNDARY, cot, np.inf)[:, :, None, None]
+                terms = cot / (2.0 * n[:, None, None, None] * sin[:, None, None, None])
+                terms = terms / np.sqrt(2.0 * np.pi * k)[:, None]
+                cap = np.sqrt(most)[:, None, None] / 2.0
+                cap = cap * (1.0 + _ON_BOUNDARY * np.sqrt(2.0 * k * most[:, None, None] / np.pi))
+                terms = np.minimum(terms, cap[:, None]) * (1.0 + _BOUND_SLACK)
+            factor = reflection[e][..., None]  # (K, 2, B, 1)
+            reflected = terms[:, 2] * factor[:, 1] + terms[:, 3] * factor[:, 0]
+            sums.append(share[:, None, None] * (terms[:, 0] + terms[:, 1] + reflected))
+        near_field = getattr(d.directivity, "near", None)
+        if near_field is None:
+            weights = _largest_weights(d.directivity, len(d.air))[None]
+        else:
+            weights = _largest_near_weights(near_field, len(d.air), r0)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            radiated = np.sqrt(weights * np.exp(-np.outer(distance, d.air)) / (4.0 * np.pi))
+            common = radiated / np.sqrt(r0 * r1 * r2 * distance)[:, None]
+            bound = common[:, :, None] * sums[0] * sums[1] * (1.0 + 1e-4)
+        unknown |= ~np.isfinite(bound).all(axis=(1, 2))
+        bound[unknown] = np.inf
+        none = np.isnan(arcs1[:, :, 0]).all(axis=1) | np.isnan(arcs2[:, :, 0]).all(axis=1)
+        bound[none | (distance > longest)] = 0.0
+        out[rows] = bound
+        return out
+
+    def _found_bounds(self, listener, chain_edges, planes, geometry) -> np.ndarray:
+        """(K, B, M) the bound :meth:`_double_terms` takes of each of the paths over the
+        edges ``chain_edges`` (K, 2) off ``planes`` (K, 3, m) at ``listener`` that its
+        ``geometry`` (:meth:`_pair_geometries`) finds, its ways' added, its legs clear or
+        not; 0 for the others."""
+        d, edges = self.d, self.edges
+        out = np.zeros((len(chain_edges), *d.wavenumber.shape))
+        found = np.flatnonzero(geometry["found"])
+        for begin in range(0, len(found), _CHUNK):
+            rows = found[begin : begin + _CHUNK]
+            part = _subset(geometry, rows)
+            part["ok"] = np.ones(len(rows), dtype=bool)
+            source_side, listener_side = part["source_side"], part["listener_side"]
+            reflected, faces = part["reflected"], part["faces"]
+            before = planes[rows, 0, 0] >= 0
+            _, rho_s, phi_s, _ = edges.frame(chain_edges[rows, 0], source_side)
+            _, rho_r, phi_r, _ = edges.frame(chain_edges[rows, 1], listener_side)
+
+            def radiated(ways, p1, r0, distance, before=before, reflected=reflected, faces=faces):
+                # As _double_terms has it.
+                first = np.where(before[ways, None], reflected[ways, 0, 0], p1)
+                amplitude = d._radiated(first, r0, distance)
+                d._faces_kept(amplitude, faces[ways].reshape(len(ways), -1))
+                return amplitude
+
+            head = d._pair_head(
+                part, source_side, listener_side, rho_s, phi_s, rho_r, phi_r, radiated
+            )
+            if head is None:
+                continue
+            ways = head["rows"]
+            _, steps = self._reflection_steps(
+                faces[ways],
+                reflected[ways],
+                part["p1"][ways],
+                part["p2"][ways],
+                listener,
+                head["distance"],
+            )
+            bound = d._pair_bound(head) * self._steps_size(steps, len(ways))
+            np.add.at(out, rows[ways], bound)
+        return out
+
+    def _check_cone(self, listener, enumerated: dict, kept, cone, max_delay_s) -> dict:
+        """The check :data:`_CHECK_CONE` asks for, of the keys of the pairs ``enumerated``
+        (:meth:`_double_pairs`) at ``listener`` up to ``max_delay_s``, ``kept`` (K,) those
+        left in, with their cones ``cone`` (K, B, M; :meth:`_pair_cone`): each key's path
+        is sought off its first pair's planes and in every other way of writing it
+        (:meth:`_other_ways`), and where it is found the bound :meth:`_double_terms` takes
+        of it (:meth:`_found_bounds`) may not exceed its cone in any band, nor, for one
+        left out, reach the bottom of the floor's fade with :data:`_TERMS_MARGIN` times
+        :data:`_FEEDING_MARGIN`; AssertionError where it does. Returns the counts: the
+        keys, those left out, those found (in some way) and those left out that are, the
+        worst ratio of a bound to its cone and the most energy a bound of one left out
+        allows over the floor."""
+        pairs, chosen, number = (enumerated[name] for name in ("pairs", "chosen", "number"))
+        chain_edges, planes = pairs["edges"][chosen], pairs["planes"][chosen]
+        geometry = self._pair_geometries(chain_edges, planes, listener, max_delay_s)
+        found = geometry["found"].copy()
+        bound = self._found_bounds(listener, chain_edges, planes, geometry)
+        every = np.ones(len(chosen), dtype=bool)
+        key, other = self._other_ways(pairs["planes"], number, chosen, every)
+        if len(key):
+            more = self._pair_geometries(chain_edges[key], other, listener, max_delay_s)
+            found[key[more["found"]]] = True
+            ways = self._found_bounds(listener, chain_edges[key], other, more)
+            np.maximum.at(bound, key, ways)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = np.where((bound > 0.0) & (cone < np.inf), bound / cone, 0.0)
+        worst = float(np.where(np.isnan(ratio), np.inf, ratio).max(initial=0.0))
+        assert worst <= 1.0, f"a path over two edges has {worst:.6g} times its cone"
+        energy = np.mean(bound**2, axis=-1).max(axis=-1, initial=0.0) / self._floor(listener)
+        most = float(energy[~kept].max(initial=0.0))
+        assert most < 1.0 / (FLOOR_FADE * _TERMS_MARGIN * _FEEDING_MARGIN), (
+            f"a path over two edges left out by its cone has {most:.6g} of the floor"
+        )
+        return {
+            "keys": len(chosen),
+            "left": int((~kept).sum()),
+            "found": int(found.sum()),
+            "found_left": int((found & ~kept).sum()),
+            "worst": worst,
+            "most": most,
+        }
 
     def _pair_geometries(
         self, chain_edges, planes, listener, max_delay_s, cull: bool = False

@@ -185,6 +185,10 @@ _FADE_MIN_SINE = 0.25
 #: EdgeDiffraction._pair_reachable rules the path out: far above the round-off of the
 #: angle of a point the tolerance from the edge's line.
 _CULL_ANGLE = 1e-3
+#: How many times EdgeDiffraction._pair_narrowed narrows the spans of a path over two
+#: edges by the law of each edge's cone: each round solves the two laws over the spans
+#: the round before left, which near the path makes them tighter still.
+_NARROWING_ROUNDS = 6
 #: Set by the tests: where paths over two edges are culled before they are sought
 #: (EdgeDiffraction._pair_ways with ``cull``, EdgeFade._ways_sought), they are all
 #: sought as well, and none culled may be found (nor, in _pair_ways, the others come
@@ -4505,8 +4509,21 @@ class EdgeDiffraction:
         the first edge's line and the second's, unfolded to ``start2`` + t ``d21``
         (through the planes ``between`` (C, m), or None for none), to ``far`` (C, 3
         each), by ``max_delay_s``, the paths going on past the ends of each edge where
-        ``past_ends`` (two (C, 2), :meth:`_goes_past`) has it. None of those it rules out
-        is found:
+        ``past_ends`` (two (C, 2), :meth:`_goes_past`) has it: where neither its spans
+        (:meth:`_pair_spans`) nor the open sides (:meth:`_pair_open`) rule it out. None
+        of those it rules out is found."""
+        spans = self._pair_spans(e1, e2, source_side, far, start2, d21, max_delay_s, past_ends)
+        return self._pair_open(e1, e2, start2, d21, between, spans)
+
+    def _pair_spans(
+        self, e1, e2, source_side, far, start2, d21, max_delay_s: float, past_ends
+    ) -> tuple:
+        """(low1, high1, low2, high2) (C,): the spans of the first edge's line and of the
+        second's (as t along them) that hold where every path over the edges ``e1`` and
+        then ``e2`` (C,) that :meth:`_pair_geometry` (with ``edge_paths``) finds touches
+        them, before its points are moved to an end within the tolerance of it (the
+        lines, ``source_side``, ``far``, ``max_delay_s`` and ``past_ends`` as
+        :meth:`_pair_reachable` takes them); a span with low over high where none is:
 
         A path found is no longer than L = c ``max_delay_s`` (to round-off) and stops
         where both slopes of its length are under 1e-8 (:func:`_shortest`,
@@ -4521,22 +4538,10 @@ class EdgeDiffraction:
         most FADE_REACH sqrt(pi L / (4 k_min)) / _FADE_MIN_SINE (:func:`_fade_reach`, r
         r' / (r + r') <= (r + r') / 4 <= L / 4); alike t2.
 
-        Spans: from those spans of the two lines, each is narrowed in turn to where
-        its point can stand: between the source side's (the far point's, on the second
-        line) and the other span's points, to within delta, twice over. A path whose
-        span comes out empty is not found.
-
-        Open sides: a path found has the second edge's point in the first edge's
-        open side and the first edge's point (mirrored on through ``between``) in the
-        second's (EdgeDiffraction.frame), each more than the tolerance from the other
-        edge's line. Where a wedge's solid is no wider than pi (its n at least 1), the
-        part of it at least _CULL_ANGLE from its faces is convex: where the two ends of
-        the other edge's span (widened by the tolerance, as its point snaps to an end)
-        both lie in that part, at least 1e-6 of the model's size from the line, so does
-        each point of the span, the path's among them, and the round-off of the angle
-        of a point at least the tolerance from the line is far under _CULL_ANGLE: the
-        path is not found."""
-        model, edges = self.model, self.edges
+        From those spans of the two lines, each is narrowed in turn to where its point
+        can stand: between the source side's (the far point's, on the second line) and
+        the other span's points, to within delta, twice over."""
+        edges = self.edges
         count = len(e1)
         tolerance = _TOLERANCE * self.size
         start1, d1 = edges.start[e1], edges.direction[e1]
@@ -4564,6 +4569,123 @@ class EdgeDiffraction:
             on2 = [np.einsum("ij,ij->i", t[:, None] * d1 - across, d21) for t in (low1, high1)]
             low2 = np.maximum(low2, np.minimum(t_far, np.minimum(*on2)) - slack)
             high2 = np.minimum(high2, np.maximum(t_far, np.maximum(*on2)) + slack)
+        return low1, high1, low2, high2
+
+    def _pair_narrowed(self, e1, source_side, far, start2, d21, spans, max_delay_s: float):
+        """The spans ``spans`` (:meth:`_pair_spans`, or narrower ones that hold every path
+        found) of the paths over the edges ``e1`` (C,) and then the line ``start2`` + t
+        ``d21``, from ``source_side`` to ``far``, narrowed by the law of each edge's cone,
+        :data:`_NARROWING_ROUNDS` times; they too hold every path :meth:`_pair_geometry`
+        finds, before its points are moved to an end within the tolerance of it:
+
+        A path found stops where both slopes of its length are under 1e-8
+        (:func:`_shortest`, :func:`_shortest_by_bisection`): on the first line the slope
+        is cos a - cos b, a and b the angles the legs from the source side and on to the
+        path's point Q on the second line make with it, cos a = (t1 - tS) / r0, cos b =
+        (tQ - t1) / r1, sin a = rho_s / r0 and sin b = rho_q / r1, with tS and tQ where
+        the source side and Q stand along the line and rho_s and rho_q their distances
+        from it. Taken to within eps = 2e-8 (the round-off of the slopes is far less),
+        cot a and cot b differ by at most eps / s^3, s the lesser of the two sines (cot's
+        derivative in cos is 1 / sin^3, and between the two cosines sin is least at one
+        of them): t1 = tS + w1 (tQ - tS) + e1 with w1 = rho_s / (rho_s + rho_q) and |e1|
+        <= eps / s^3 rho_s rho_q / (rho_s + rho_q). Alike t2 = tF + w2 (tP - tF) + e2
+        on the second line, with the first line's point P and the far point. Along the
+        lines tQ = c1 + c t2 and tP = c2 + c t1 (c the cosine between them), so for given
+        weights and errors (t1, t2) solves two linear equations whose determinant is 1 -
+        w1 w2 c^2 > 0 where w1 w2 c^2 < 1. Each of t1 and t2 is then a ratio of two linear
+        functions of either weight, whose denominator keeps its sign, so it moves one
+        way with it, and linear in the errors: over the weights' ranges it lies between
+        its values at their four corners, give or take its errors' most. The spans give
+        those ranges: rho_q between the least and the most distance of the second span
+        from the first line, rho_p alike, each sine at least its numerator's least over
+        the most r0, r1 or r2 the spans allow (at most L = c ``max_delay_s``, as the path
+        is no longer). Each round narrows the spans to what that leaves, with 1e-8 L
+        more for round-off; where w1 w2 c^2 may reach 1 - 1e-9 or a sine 1e-6, or a span
+        is empty, a row stays as it is."""
+        edges = self.edges
+        count = len(e1)
+        tolerance = _TOLERANCE * self.size
+        start1, d1 = edges.start[e1], edges.direction[e1]
+        source_side, far, start2, d21 = (
+            np.broadcast_to(value, (count, 3)) for value in (source_side, far, start2, d21)
+        )
+        low1, high1, low2, high2 = (np.array(value, dtype=float) for value in spans)
+        longest = self.speed_of_sound * max_delay_s * (1.0 + 1e-9) + tolerance
+        slack = 1e-8 * longest
+        eps = 2e-8
+        t_source = np.einsum("ij,ij->i", source_side - start1, d1)
+        rho_source = np.linalg.norm(source_side - start1 - t_source[:, None] * d1, axis=1)
+        t_far = np.einsum("ij,ij->i", far - start2, d21)
+        rho_far = np.linalg.norm(far - start2 - t_far[:, None] * d21, axis=1)
+        cross = np.einsum("ij,ij->i", d1, d21)
+        c1 = np.einsum("ij,ij->i", start2 - start1, d1)
+        c2 = np.einsum("ij,ij->i", start1 - start2, d21)
+        for _ in range(_NARROWING_ROUNDS):
+            ends1 = [start1 + t[:, None] * d1 for t in (low1, high1)]
+            ends2 = [start2 + t[:, None] * d21 for t in (low2, high2)]
+            near2, far2 = _segment_from_line(start1, d1, *ends2)
+            near1, far1 = _segment_from_line(start2, d21, *ends1)
+            r0 = np.maximum(*(np.linalg.norm(p - source_side, axis=1) for p in ends1))
+            r2 = np.maximum(*(np.linalg.norm(far - q, axis=1) for q in ends2))
+            r1 = np.max([np.linalg.norm(q - p, axis=1) for p in ends1 for q in ends2], axis=0)
+            r0, r1, r2 = (np.minimum(r, longest) for r in (r0, r1, r2))
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                least1 = np.minimum(rho_source / r0, near2 / r1)
+                least2 = np.minimum(near1 / r1, rho_far / r2)
+                most1 = eps / least1**3 * rho_source * far2 / (rho_source + far2)
+                most2 = eps / least2**3 * rho_far * far1 / (rho_far + far1)
+                weights1 = (rho_source / (rho_source + far2), rho_source / (rho_source + near2))
+                weights2 = (rho_far / (rho_far + far1), rho_far / (rho_far + near1))
+                t1, t2, off1, off2 = [], [], [], []
+                for w1 in weights1:
+                    for w2 in weights2:
+                        b1, b2 = w1 * cross, w2 * cross
+                        a1 = t_source + w1 * (c1 - t_source)
+                        a2 = t_far + w2 * (c2 - t_far)
+                        det = 1.0 - b1 * b2
+                        t1.append((a1 + b1 * a2) / det)
+                        t2.append((a2 + b2 * a1) / det)
+                        off1.append((most1 + np.abs(b1) * most2) / det)
+                        off2.append((most2 + np.abs(b2) * most1) / det)
+                t1, t2 = np.array(t1), np.array(t2)
+                off1, off2 = np.max(off1, axis=0) + slack, np.max(off2, axis=0) + slack
+                new = (t1.min(axis=0) - off1, t1.max(axis=0) + off1)
+                new += (t2.min(axis=0) - off2, t2.max(axis=0) + off2)
+            solved = (1.0 - np.abs(weights1[1] * weights2[1]) * cross**2 > 1e-9) & (
+                np.minimum(least1, least2) > 1e-6
+            )
+            solved &= (low1 <= high1) & (low2 <= high2)
+            solved &= np.isfinite(new[0]) & np.isfinite(new[1])
+            solved &= np.isfinite(new[2]) & np.isfinite(new[3])
+            low1 = np.where(solved, np.maximum(low1, new[0]), low1)
+            high1 = np.where(solved, np.minimum(high1, new[1]), high1)
+            low2 = np.where(solved, np.maximum(low2, new[2]), low2)
+            high2 = np.where(solved, np.minimum(high2, new[3]), high2)
+        return low1, high1, low2, high2
+
+    def _pair_open(self, e1, e2, start2, d21, between, spans) -> np.ndarray:
+        """(C,) whether the paths over the edges ``e1`` and then ``e2`` (C,), unfolded to
+        ``start2`` + t ``d21`` through the planes ``between`` (C, m, or None for none),
+        whose points lie in ``spans`` (:meth:`_pair_spans`, or narrower ones that hold
+        every path found) may have each edge in the open side of the other; False also
+        where a span is empty. None of those it rules out is found:
+
+        A path found has the second edge's point in the first edge's open side and the
+        first edge's point (mirrored on through ``between``) in the second's
+        (EdgeDiffraction.frame), each more than the tolerance from the other edge's line.
+        Where a wedge's solid is no wider than pi (its n at least 1), the part of it at
+        least _CULL_ANGLE from its faces is convex: where the two ends of the other
+        edge's span (widened by the tolerance, as its point snaps to an end) both lie in
+        that part, at least 1e-6 of the model's size from the line, so does each point of
+        the span, the path's among them, and the round-off of the angle of a point at
+        least the tolerance from the line is far under _CULL_ANGLE: the path is not
+        found."""
+        model, edges = self.model, self.edges
+        count = len(e1)
+        tolerance = _TOLERANCE * self.size
+        start1, d1 = edges.start[e1], edges.direction[e1]
+        start2, d21 = (np.broadcast_to(value, (count, 3)) for value in (start2, d21))
+        low1, high1, low2, high2 = spans
         out = (low1 <= high1) & (low2 <= high2)
         rows = np.flatnonzero(out)
         if not len(rows):
@@ -6882,6 +7004,160 @@ def _turned(model: TraceModel, directions, planes, back: bool = False) -> np.nda
         if len(rows):
             normal = model.plane_normal[planes[rows, j]]
             out[rows] -= 2.0 * np.einsum("ij,ij->i", normal, out[rows])[:, None] * normal
+    return out
+
+
+def _segment_distance(points, a, b) -> np.ndarray:
+    """(n,) the distance of each of ``points`` (n, 3) from the segment from ``a`` to ``b``
+    (n, 3 each)."""
+    ab = b - a
+    square = np.einsum("ij,ij->i", ab, ab)
+    t = np.einsum("ij,ij->i", points - a, ab) / np.where(square > 0.0, square, 1.0)
+    t = np.clip(np.where(square > 0.0, t, 0.0), 0.0, 1.0)
+    return np.linalg.norm(points - a - t[:, None] * ab, axis=1)
+
+
+def _segments_distance(a, b, c, d) -> np.ndarray:
+    """(n,) at most the least distance between the segments from ``a`` to ``b`` and from
+    ``c`` to ``d`` (n, 3 each). The squared distance between their points is convex in
+    the two positions along them, so it is least at its one stationary point, where the
+    two lines come nearest, or on the edge of their ranges, where an end of one segment
+    is nearest the other: the least of the ends' distances, and of the lines' distance
+    where their nearest points may lie inside both segments (to well within the
+    round-off of finding them). Where the lines are within 1e-3 rad of parallel the
+    distance of a point of the first segment from the second line changes by at most
+    1e-3 per metre along it: at most the distance of its start from that line less
+    1.001e-3 times its length."""
+    u, v, w = b - a, d - c, a - c
+    uu, uv, vv = (np.einsum("ij,ij->i", x, y) for x, y in ((u, u), (u, v), (v, v)))
+    uw, vw = np.einsum("ij,ij->i", u, w), np.einsum("ij,ij->i", v, w)
+    ends = np.minimum.reduce(
+        [
+            _segment_distance(a, c, d),
+            _segment_distance(b, c, d),
+            _segment_distance(c, a, b),
+            _segment_distance(d, a, b),
+        ]
+    )
+    det = uu * vv - uv**2
+    steady = det > 1e-6 * uu * vv
+    with np.errstate(divide="ignore", invalid="ignore"):
+        s = (uv * vw - vv * uw) / det
+        t = (uu * vw - uv * uw) / det
+        normal = np.cross(u, v)
+        lines = np.abs(np.einsum("ij,ij->i", w, normal)) / np.linalg.norm(normal, axis=1)
+    inside = steady & (s >= -0.01) & (s <= 1.01) & (t >= -0.01) & (t <= 1.01)
+    along = np.einsum("ij,ij->i", w, v) / np.where(vv > 0.0, vv, 1.0)
+    off = np.linalg.norm(w - along[:, None] * v, axis=1) - 1.001e-3 * np.sqrt(uu)
+    out = np.where(inside, np.minimum(ends, lines), ends)
+    return np.where(steady, out, np.maximum(np.minimum(ends, off), 0.0))
+
+
+def _segment_from_line(start, direction, a, b) -> tuple:
+    """The least and the most distance (n,) of the points of the segments from ``a`` to
+    ``b`` (n, 3) from the lines through ``start`` along ``direction`` (n, 3, unit): the
+    distance from the line is convex along the segment, so its most is at an end."""
+    across = []
+    for point in (a, b):
+        offset = point - start
+        across.append(offset - np.einsum("ij,ij->i", offset, direction)[:, None] * direction)
+    least = _segment_distance(np.zeros_like(across[0]), *across)
+    most = np.maximum(*(np.linalg.norm(value, axis=1) for value in across))
+    return least, most
+
+
+def _azimuths(edges: Edges, edge, a, b, tolerance: float) -> tuple:
+    """The angles round ``edge`` (n,) from face 0, as Edges.frame has them, of the points
+    of the segments from ``a`` to ``b`` (n, 3 each) that lie in its open side: ``arcs``
+    (n, 2, 2), the low and high ends of up to two arcs in [0, n pi + 1e-9] (NaN for none),
+    widened by far more than their round-off and by what the tolerance moves a point
+    at the segment's least distance from the line round it; all of the open side where
+    the segment runs within 1e-6 of its own length of the line (whose angles turn by
+    pi there); and that least distance (n,).
+
+    A segment off the line sweeps, seen from the line, the angle between its ends'
+    directions across it (less than pi), one way round."""
+    n = edges.wedge[edge]
+    ends = []
+    for point in (a, b):
+        across = point - edges.start[edge]
+        along = np.einsum("ij,ij->i", across, edges.direction[edge])
+        ends.append(across - along[:, None] * edges.direction[edge])
+    least = _segment_distance(np.zeros_like(ends[0]), *ends)
+    most = np.maximum(*(np.linalg.norm(value, axis=1) for value in ends))
+    (xa, ya), (xb, yb) = (
+        (
+            np.einsum("ij,ij->i", value, edges.along[edge]),
+            np.einsum("ij,ij->i", value, edges.normal[edge]),
+        )
+        for value in ends
+    )
+    start = np.arctan2(ya, xa)
+    turn = np.arctan2(xa * yb - ya * xb, xa * xb + ya * yb)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        widen = 1e-9 + (1e-12 * most + tolerance) / least
+    whole = ~(least > 1e-6 * np.maximum(np.linalg.norm(b - a, axis=1), most)) | ~np.isfinite(widen)
+    widen = np.where(whole, 0.0, widen)
+    low = np.minimum(start, start + turn) - widen
+    high = np.maximum(start, start + turn) + widen
+    shift = np.floor(low / (2.0 * np.pi)) * 2.0 * np.pi
+    low, high = low - shift, high - shift  # low in [0, 2 pi)
+    top = n * np.pi + 1e-9  # as Edges.frame takes the open side
+    arcs = np.full((len(edge), 2, 2), np.nan)
+    for j, (lo, hi) in enumerate(
+        (
+            (np.maximum(low, 0.0), np.minimum(high, top)),
+            (np.maximum(low - 2.0 * np.pi, 0.0), np.minimum(high - 2.0 * np.pi, top)),
+        )
+    ):
+        there = lo <= hi
+        arcs[there, j, 0], arcs[there, j, 1] = lo[there], hi[there]
+    arcs[whole, 0, 0], arcs[whole, 0, 1] = 0.0, top[whole]
+    arcs[whole, 1] = np.nan
+    return arcs, least
+
+
+def _least_term_angles(n, arcs, phi) -> np.ndarray:
+    """(m, 4) the least magnitude of each term's angle from its nearest singularity
+    (:func:`_term_angles` of n, ``phi`` round the edge and ``phi``'s partner) where the
+    partner's angle ranges over ``arcs`` (m, 2, 2; :func:`_azimuths`), and ``phi`` (m,)
+    is fixed; inf where there is no arc. A term's argument (the difference or the sum
+    of the two angles, the difference turned for the second edge, which swaps two
+    terms that add alike) moves over each arc's interval, its distance from the
+    singularities 2 pi n N - sigma pi is 0 where the interval holds one and otherwise
+    least at an end (it rises and then falls between two of them)."""
+    out = np.full((len(n), 4), np.inf)
+    period = 2.0 * np.pi * n
+    for j in range(arcs.shape[1]):
+        low, high = arcs[:, j, 0], arcs[:, j, 1]
+        there = ~np.isnan(low)
+        for term, (sign, sigma) in enumerate(((-1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (1.0, -1.0))):
+            a, b = low + sign * phi, high + sign * phi
+            holds = np.floor((b + sigma * np.pi) / period) >= np.ceil((a + sigma * np.pi) / period)
+            ends = np.minimum(
+                np.abs(_boundary_distance(n, a, sigma)), np.abs(_boundary_distance(n, b, sigma))
+            )
+            least = np.where(holds, 0.0, ends)
+            out[:, term] = np.where(there, np.minimum(out[:, term], least), out[:, term])
+    return out
+
+
+def _least_incident_angle(arcs, phi) -> np.ndarray:
+    """(m,) the least magnitude of the angle from the incident wave's boundary,
+    pi - |angle - ``phi``| (:func:`boundary_angles`), where the angle ranges over
+    ``arcs`` (m, 2, 2); inf where there is no arc."""
+    out = np.full(len(phi), np.inf)
+    for j in range(arcs.shape[1]):
+        low, high = arcs[:, j, 0] - phi, arcs[:, j, 1] - phi
+        there = ~np.isnan(low)
+        small = np.where((low <= 0.0) & (high >= 0.0), 0.0, np.minimum(np.abs(low), np.abs(high)))
+        large = np.maximum(np.abs(low), np.abs(high))
+        least = np.where(
+            (small <= np.pi) & (large >= np.pi),
+            0.0,
+            np.minimum(np.abs(np.pi - small), np.abs(np.pi - large)),
+        )
+        out = np.where(there, np.minimum(out, least), out)
     return out
 
 

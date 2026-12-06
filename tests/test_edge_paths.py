@@ -962,7 +962,9 @@ def _closure_asked(folder: Path, top: float, swapped: bool) -> tuple:
     fade's paths over one edge and over two, the longest delay) in the w scene with the
     screen's top at ``top`` (second_order, image sources, pressure up to 500 Hz), with
     the switch on (EarlyStage._edge_paths) and the source and the listener swapped for
-    ``swapped``."""
+    ``swapped``. The fade seeks every path over two edges (:func:`_cone_leaves_none_out`),
+    so the closure is asked about the paths over three edges on each of them: the tests
+    that take this are about what the closure does with what it is asked."""
     quads = edge_diffraction.barrier_quads(9.0) + edge_diffraction.screen_quads(10.0, top)
     ends = (LISTENER, SOURCE) if swapped else (SOURCE, LISTENER)
     early = {"diffraction": "second_order", "method": "image_sources", "coherent_max_band_hz": 500}
@@ -979,6 +981,7 @@ def _closure_asked(folder: Path, top: float, swapped: bool) -> tuple:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(edge_fade, "_CHECK_BOUND", True)
         patch.setattr(EdgeFade, "_closure", keep)
+        _cone_leaves_none_out(patch)
         early_paths(room, threads=1)
     return asked[-1]
 
@@ -1935,10 +1938,12 @@ def test_with_edge_paths_a_path_over_edges_is_evaluated_where_its_terms_bound_re
     over two whose terms' bound (EdgeDiffraction._term_bound, EdgeDiffraction._pair_bound),
     times 8 (edge_fade._TERMS_MARGIN), stays under the bottom of the floor's fade (half
     the floor, FLOOR_FADE) in every band: here 14 of the 26 paths over one edge that are
-    its own to evaluate and 126 of the 393 over two. Each left out carries under a
-    sixteenth of the floor (under a hundredth here), and those evaluated have the terms
-    they have among all of them, bit for bit (EdgeFade._check_bound checks both within
-    too)."""
+    its own to evaluate; of the 434 over two that are there, 64 before they are sought,
+    by their cone (EdgeFade._sought, with the margin of one that a path over three edges
+    comes on: each carries under a thirty-second of the floor), and 67 of the others.
+    Each left out carries under a sixteenth of the floor (under a hundredth here), and
+    those evaluated have the terms they have among all of them, bit for bit
+    (EdgeFade._check_bound checks both within too)."""
     room = _absorbing_room(tmp_path, "second_order", 0.62, wall=True)
     room.scene.simulation.early._edge_paths = True
     got = _pairs_captured(room)
@@ -1948,17 +1953,105 @@ def test_with_edge_paths_a_path_over_edges_is_evaluated_where_its_terms_bound_re
     doubles = fade._doubles(listener, paths, delay, singles)
     for name, chains in (("singles", singles["chains"]), ("doubles", doubles["chains"])):
         every = got[name]["chains"]  # with all: none left out, the edge diffraction's too
-        np.testing.assert_array_equal(chains["exists"], every["exists"])
+        index = {key: i for i, key in enumerate(_keys_of(every))}
+        own = np.array([index[key] for key in _keys_of(chains)])
+        np.testing.assert_array_equal(chains["exists"], every["exists"][own])
         left = chains["exists"] & ~chains["kept"]
         evaluated = np.unique(chains["terms"]["chain"])
         assert left.any() and len(evaluated), name
         assert not np.isin(np.flatnonzero(left), evaluated).any(), name
-        assert _carried_energy(every)[left].max() < floor / 16.0, name
+        carried = _carried_energy(every)
+        assert carried[own[left]].max() < floor / 16.0, name
+        cut = np.ones(len(every["exists"]), dtype=bool)
+        cut[own] = False
+        if name == "doubles":
+            assert (cut & every["exists"]).any()
+            assert carried[cut].max() < floor / 32.0
         for key in ("waves", "counted", "distance"):
             mine = chains["terms"][key]
             for chain in evaluated:
-                theirs = every["terms"][key][every["terms"]["chain"] == chain]
+                theirs = every["terms"][key][every["terms"]["chain"] == own[chain]]
                 np.testing.assert_array_equal(mine[chains["terms"]["chain"] == chain], theirs)
+
+
+def test_with_edge_paths_the_spans_narrowed_by_the_edges_cones_hold_every_path_found(
+    tmp_path: Path,
+) -> None:
+    """With edge_paths, the spans of two edges' lines where a path over both can touch
+    them (EdgeDiffraction._pair_spans), narrowed by the law of each edge's cone
+    (EdgeDiffraction._pair_narrowed), hold where each path EdgeDiffraction._pair_ways
+    finds touches them, before its points move to an end: in the w scene with the wall
+    behind the source, from 8 sources to 8 listeners at random around it, over every
+    two of its 20 edges in turn, 766 paths found of 24,320 pairs. The narrowing takes
+    the spans' length from 12,627 km down to 2,339 km, and leaves 7,754 pairs with a
+    span empty, none of them found."""
+    room, model = _w_scene(tmp_path, 1.0 / 6.0, wall=True)
+    d = EdgeDiffraction(
+        model, np.array(SOURCE), speed_of_sound=343.0, air=np.zeros(8), edge_paths=True
+    )
+    edges = d.edges
+    first, second = (a.ravel() for a in np.meshgrid(*[np.arange(len(edges.length))] * 2))
+    e1, e2 = first[first != second], second[first != second]
+    rng = np.random.default_rng(5)
+    delay = 0.2
+    found, pairs, before, after, empty = 0, 0, 0.0, 0.0, 0
+    for source in rng.uniform((-12.0, -4.0, -2.0), (16.0, 4.0, 6.0), (8, 3)):
+        for listener in rng.uniform((-12.0, -4.0, -2.0), (16.0, 4.0, 6.0), (8, 3)):
+            ways = d._pair_ways(e1, e2, source, listener, delay)
+            d1, d21 = edges.direction[e1], edges.direction[e2]
+            ends = d._goes_past(e1, d21), d._goes_past(e2, d1)
+            start2 = edges.start[e2]
+            spans = d._pair_spans(e1, e2, source, listener, start2, d21, delay, ends)
+            narrowed = d._pair_narrowed(e1, source, listener, start2, d21, spans, delay)
+            low1, high1, low2, high2 = narrowed
+            there = ways["found"]
+            for low, high, t in ((low1, high1, ways["t_line1"]), (low2, high2, ways["t_line2"])):
+                assert np.all((low[there] <= t[there]) & (t[there] <= high[there]))
+            gone = (low1 > high1) | (low2 > high2)
+            assert not (gone & there).any()
+            widths = [np.clip(spans[1] - spans[0], 0, None) + np.clip(spans[3] - spans[2], 0, None)]
+            widths.append(np.clip(high1 - low1, 0, None) + np.clip(high2 - low2, 0, None))
+            before, after = before + widths[0].sum(), after + widths[1].sum()
+            found, pairs, empty = found + int(there.sum()), pairs + len(e1), empty + int(gone.sum())
+    print(f"found {found} of {pairs}, spans {before:.0f} -> {after:.0f} m, empty {empty}")
+    assert found > 500 and after < 0.3 * before and empty > 0.2 * pairs
+
+
+def test_with_edge_paths_the_cone_leaves_out_paths_over_two_edges_before_they_are_sought(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """In the w scene with an absorbing roof and wall and the directive source, with the
+    switch on (EarlyStage._edge_paths), the fade does not seek the paths over two edges
+    whose cone (EdgeFade._pair_cone), with the margins of one that a path over three
+    edges comes on, stays under the bottom of the floor's fade in every band
+    (EdgeFade._sought): 25,262 of the 39,252 keys, 4,454 of the 12,756 paths found among
+    them. With edge_fade._CHECK_CONE each key is sought as well in every way of writing
+    it, and the bound EdgeFade._double_terms takes of each one found stays within its
+    cone. The early stage's paths come out as they do with every key sought: the same
+    rows, bit for bit but for their energies, which agree to round-off (1e-14 here)."""
+    room = _absorbing_room(tmp_path, "second_order", 0.62, wall=True)
+    room.scene.simulation.early._edge_paths = True
+    check = EdgeFade._check_cone
+    counts = []
+
+    def counted(self, *args):
+        counts.append(check(self, *args))
+        return counts[-1]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(edge_fade, "_CHECK_CONE", True)
+        patch.setattr(EdgeFade, "_check_cone", counted)
+        pruned = early_paths(room, threads=1)
+    with monkeypatch.context() as patch:
+        _cone_leaves_none_out(patch)
+        every = early_paths(room, threads=1)
+    ours, theirs = vars(pruned), vars(every)
+    np.testing.assert_allclose(ours.pop("energy"), theirs.pop("energy"), rtol=1e-12, atol=0.0)
+    _same_bits(ours, theirs)
+    (got,) = counts
+    print(got)
+    assert got["worst"] <= 1.0 and 0 < got["found_left"] < got["found"] < got["keys"]
+    assert 0.5 * got["keys"] < got["left"]
 
 
 def test_a_path_over_an_edge_from_an_array_near_it_is_within_its_bound(tmp_path: Path) -> None:
@@ -3471,12 +3564,26 @@ def _floor_captured(run) -> dict:
 
 
 def _bound_leaves_none_out(patch) -> None:
-    """With ``patch`` (a pytest MonkeyPatch), the fade evaluates every path over one edge
-    or two, and every lower path the closure takes (EdgeFade._bounded keeps them all)."""
+    """With ``patch`` (a pytest MonkeyPatch), the fade seeks every path over two edges
+    (:func:`_cone_leaves_none_out`) and evaluates every path over one edge or two, and
+    every lower path the closure takes (EdgeFade._bounded keeps them all)."""
+    _cone_leaves_none_out(patch)
     patch.setattr(
         EdgeFade,
         "_bounded",
         lambda self, bound, chain, count, margin, listener: np.ones(count, dtype=bool),
+    )
+
+
+def _cone_leaves_none_out(patch) -> None:
+    """With ``patch`` (a pytest MonkeyPatch), the fade seeks every path over two edges:
+    the cone of each (EdgeFade._pair_cone) is inf, so EdgeFade._sought leaves none out."""
+    patch.setattr(
+        EdgeFade,
+        "_pair_cone",
+        lambda self, listener, chain_edges, *args: np.full(
+            (len(chain_edges), *self.d.wavenumber.shape), np.inf
+        ),
     )
 
 
