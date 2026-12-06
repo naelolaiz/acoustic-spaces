@@ -130,6 +130,7 @@ from acoustic_spaces.engine.diffraction import (
     _NOT_THERE,
     _ON_BOUNDARY,
     _TOLERANCE,
+    FLOOR_FADE,
     MIN_RELATIVE_ENERGY,
     EdgeDiffraction,
     _clear,
@@ -148,6 +149,7 @@ from acoustic_spaces.engine.diffraction import (
     _planes_hit,
     _reach,
     _reflects_off,
+    _replace_energy,
     _sequences,
     _share,
     _subset,
@@ -155,6 +157,7 @@ from acoustic_spaces.engine.diffraction import (
     _waves,
     along_edge,
     boundary_angles,
+    floor_weights,
     near_fading_end,
     sheets,
     term_boundaries,
@@ -189,21 +192,35 @@ _CHUNK = 4096
 _ALL_ORDERS = 4
 #: The pressure of a term, relative to its path, below which it is left out (-60 dB).
 _NEGLIGIBLE = 1e-3
-#: Each edge's factor in the bound of the pressure a path over edges can carry
-#: (:meth:`EdgeFade._bound`): each of the UTD coefficient's four terms carries at most
-#: half the free-field wave over the path's own length (on its boundary; for wedges from
-#: n = 1 to 2, every angle and kL from 1e-6 to 1e6), so the waves at one edge carry at
-#: most twice it. One is not a bound: over a flat top with the source and the listener
-#: in its plane, the incident wave and the reflection off the top carry 1.08 times it.
+#: Each edge's factor in the bound of the pressure a path over three edges can carry
+#: before the closure has its third edge's wave (:meth:`EdgeFade._bound`): each of the
+#: UTD coefficient's four terms carries at most half the free-field wave over the path's
+#: own length (:func:`~acoustic_spaces.engine.diffraction.term_bounds`: at most n sqrt(2 pi
+#: kL) times the prefactor), so the waves at one edge carry at most twice it. One is not
+#: a bound: over a flat top with the source and the listener in its plane, the incident
+#: wave and the reflection off the top carry 1.08 times it.
 _EDGE_BOUND = 2.0
-#: A path over edges is evaluated where the energy its bound allows, times this, reaches
-#: the floor of the paths :meth:`EdgeFade.join` keeps: one left out carries less than a
-#: quarter of the floor.
+#: A path over three edges is evaluated where the energy its bound before its third
+#: edge's wave (:meth:`EdgeFade._bound`) allows, times this, reaches the floor of the
+#: paths :meth:`EdgeFade.join` keeps: one left out carries less than a quarter of the
+#: floor. Without edge_paths the paths over one edge or two are left out so too.
 _BOUND_MARGIN = 4.0
-#: Whether each path over edges evaluated in its own geometry is checked against its
-#: bound (:meth:`EdgeFade._within_bound`, AssertionError where it carries more): on in
-#: the tests, off otherwise.
-CHECK_BOUND = False
+#: With edge_paths a path over one edge or two is evaluated where the energy the bound
+#: of its terms allows (EdgeDiffraction._term_bound, EdgeDiffraction._pair_bound), times
+#: this, reaches the bottom of the floor's fade (the floor over
+#: :data:`~acoustic_spaces.engine.diffraction.FLOOR_FADE`, where a path keeps none of
+#: its energy): one left out carries less than a sixteenth of the floor.
+_TERMS_MARGIN = 8.0
+#: The margin is this many times larger for a path over two edges that a path over three
+#: carrying its cut comes on (:meth:`EdgeFade._triples`).
+_FEEDING_MARGIN = 2.0
+#: Set by the tests and scripts: each path over one edge or two the fade evaluates is
+#: checked against :meth:`EdgeFade._bound` (:meth:`EdgeFade._within_bound`), and with
+#: edge_paths, each one left out by the bound of its terms is evaluated as well
+#: (:meth:`EdgeFade._check_bound`): none may carry more than that bound, nor one left
+#: out reach the bottom of the floor's fade, nor one kept come out other than it does
+#: among all of them, bit for bit. AssertionError where one does.
+_CHECK_BOUND = False
 #: The least n_y of an edge in the weights of the closure (EdgeFade._closure).
 _CLOSURE_FLOOR = 1e-9
 #: The closure evaluates its paths over three edges this many at a time
@@ -1021,7 +1038,14 @@ class EdgeFade:
             paths = self.d.settled(paths, resolved[:base], has[:base])
             energy[:, late] = resolved[base:]
         paths = self._floored(paths, below, terms["floor"])
-        idx = np.flatnonzero(energy.max(axis=1) >= terms["floor"])
+        if self.edge_paths:
+            # The floor is a fade (floor_weights).
+            weight = floor_weights(energy, terms["floor"])
+            idx = np.flatnonzero(weight > 0.0)
+            some = idx[weight[idx] < 1.0]
+            energy[some] *= weight[some, None]
+        else:
+            idx = np.flatnonzero(energy.max(axis=1) >= terms["floor"])
         if len(idx) == 0:
             return paths
         listener = terms["listener"]
@@ -1050,12 +1074,20 @@ class EdgeFade:
 
     @staticmethod
     def _floored(paths: EarlyReflections, rows, floor: float) -> EarlyReflections:
-        """``paths`` without those of their ``rows`` (the edge diffraction's paths over
-        edges that it left to the floor, or None) that carry less than ``floor`` in every
-        band."""
+        """``paths`` with those of their ``rows`` (the edge diffraction's paths over edges
+        that it left to the floor, with edge_paths; or None) at ``floor``, which is a
+        fade: each keeps the share of its energy :func:`floor_weights` gives, and those
+        that keep none are left out."""
         if rows is None:
             return paths
-        low = rows[~(paths.energy[rows].max(axis=1) >= floor)]
+        weight = floor_weights(paths.energy[rows], floor)
+        if (weight == 1.0).all():
+            return paths
+        some = weight < 1.0
+        energy = paths.energy.copy()
+        energy[rows[some]] *= weight[some, None]
+        paths = _replace_energy(paths, energy)
+        low = rows[weight == 0.0]
         if not len(low):
             return paths
         return paths[np.setdiff1d(np.arange(len(paths)), low)]
@@ -1104,12 +1136,12 @@ class EdgeFade:
         return (_BOUND_MARGIN * self._bound(length, n, reach) ** 2).max(axis=1) >= floor
 
     def _within_bound(self, waves, chain, length, n: int, reach) -> None:
-        """With :data:`CHECK_BOUND`, raise AssertionError where a path over ``n`` edges
+        """With :data:`_CHECK_BOUND`, raise AssertionError where a path over ``n`` edges
         carries more than its bound (:meth:`_bound`) in some band: the sum of the
         magnitudes of all its waves, ``waves`` (W, ..., B, M) of its ways, each the way
         of the path ``chain`` (W,), at its shortest ``length`` (W,) and the least
         distance ``reach`` (W,) its source's weight is taken at."""
-        if not CHECK_BOUND or not len(chain):
+        if not _CHECK_BOUND or not len(chain):
             return
         count, bands = len(chain), waves.shape[-2]
         own, way = np.unique(chain, return_inverse=True)
@@ -1126,6 +1158,54 @@ class EdgeFade:
                 f"a path over {n} edges (chain {own[worst[0]]}) carries {ratio[worst]:.6g} "
                 f"times its bound in band {worst[1]} of {bands}"
             )
+
+    def _bounded(self, bound, chain, count: int, margin, listener) -> np.ndarray:
+        """(count,) whether each of ``count`` paths over edges is evaluated: where the
+        energy its bound allows, times its ``margin`` (count,), reaches the bottom of the
+        floor's fade at ``listener`` (:meth:`_floor` over FLOOR_FADE) in some band. The
+        bound of each of its ways is ``bound`` (W, B, M), ``chain`` (W,) the path of each
+        way; their pressures add, so the path's is at most the sum, and its energy in a
+        band at most the mean of the sum's square over the band's frequencies."""
+        carried = np.zeros((count, *bound.shape[1:]))
+        np.add.at(carried, chain, bound)
+        energy = np.mean(carried**2, axis=-1).max(axis=-1, initial=0.0)
+        return energy >= self._floor(listener) / (FLOOR_FADE * margin)
+
+    def _check_bound(self, name, bound, waves, chain, kept, listener, same, scale=None) -> dict:
+        """The check :data:`_CHECK_BOUND` asks for: raise AssertionError where a way of the
+        paths over edges ``name`` ("single" or "double") carries more than its ``bound``
+        (W, B, M), the sum of the magnitudes of its waves ``waves`` (W, ..., B, M), all
+        of them evaluated; where a path left out (``kept`` (K,) False; ``chain`` (W,)
+        the path of each way) carries, with its ways' pressures times ``scale``
+        (K, B, M) where given, the bottom of the floor's fade in some band; or where
+        ``same`` is False (the paths kept come out as they do among all of them).
+        Returns the counts: the paths evaluated (with ways) and left out, the worst
+        ratio of a way's carried to its bound and the most a path left out carries over
+        the floor."""
+        carried = np.abs(waves.reshape(len(waves), -1, *waves.shape[-2:])).sum(axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = np.where(carried > 0.0, carried / bound, 0.0)
+        worst = float(ratio.max(initial=0.0))
+        assert worst <= 1.0, f"a path over edges ({name}) carries {worst:.6g} times its bound"
+        assert same, f"a path over edges ({name}) kept comes out other than among all of them"
+        own = np.zeros((len(kept), *carried.shape[1:]))
+        np.add.at(own, chain, carried if scale is None else carried * scale[chain])
+        energy = np.mean(own**2, axis=-1).max(axis=-1, initial=0.0)
+        floor = self._floor(listener)
+        some = np.zeros(len(kept), dtype=bool)
+        some[chain] = True
+        left = some & ~kept
+        most = float(energy[left].max(initial=0.0)) / floor
+        assert most < 1.0 / FLOOR_FADE, (
+            f"a path over edges ({name}) left out by its bound carries {most:.6g} of the floor"
+        )
+        return {
+            "name": name,
+            "evaluated": int(some.sum()),
+            "left": int(left.sum()),
+            "worst": worst,
+            "most": most,
+        }
 
     def _candidates_at(self, listener, paths: EarlyReflections, max_delay_s) -> dict:
         """What :meth:`_paths`, :meth:`_all_missed` and :meth:`_missed_images` keep of
@@ -1278,11 +1358,13 @@ class EdgeFade:
         whether it is there, its legs clear and each reflection on a face of its plane,
         and the points and faces it reflects at
         (:meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._chain_clear`), and
-        ``kept``, whether its bound reaches the floor (:meth:`_kept`). A key is there
-        where the first pair's chain is, or else another way of writing it
-        (:meth:`_other_ways`: another pair's, or another order of the reflections
-        off perpendicular planes, which gives the same images; the path takes one of
-        them); the chain is then that one, with its ``planes``, points and faces.
+        ``kept``, whether its bound leaves it in: with edge_paths, where the bound of
+        its terms reaches the bottom of the floor's fade (:meth:`_single_terms`, all of
+        them with ``all``), and without, where :meth:`_kept`'s reaches the floor. A key
+        is there where the first pair's chain is, or else another way of writing it
+        (:meth:`_other_ways`: another pair's, or another order of the reflections off
+        perpendicular planes, which gives the same images; the path takes one of them);
+        the chain is then that one, with its ``planes``, points and faces.
         ``orders`` holds those other ways (``chain``, ``planes``) of the keys that are
         not there in any. Those that are there and kept have their ``terms``
         (:meth:`_single_terms`), with ``chain``, the index of each among ``chains``: but
@@ -1311,7 +1393,7 @@ class EdgeFade:
         if not parts:
             return None
         pairs = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
-        made = self._single_chains(listener, paths, max_delay_s, pairs, all)
+        made = self._single_chains(listener, paths, max_delay_s, pairs, all, prune=not all)
         if made is None:
             return None
         chains, number = made
@@ -1324,13 +1406,20 @@ class EdgeFade:
         return out
 
     def _single_chains(
-        self, listener, paths: EarlyReflections, max_delay_s, pairs: dict, all: bool = False
+        self,
+        listener,
+        paths: EarlyReflections,
+        max_delay_s,
+        pairs: dict,
+        all: bool = False,
+        prune: bool = True,
     ) -> tuple[dict, np.ndarray] | None:
         """The paths over one edge of ``pairs`` (pairs of an event and an edge, as
         :meth:`_reaching_singles` gives them) at ``listener``, with ``paths`` found there,
         up to ``max_delay_s``, each key once: ``chains`` as :meth:`_singles` gives them
         (there or not, kept or not, and the terms of those there and kept: with ``all``
-        also those the edge diffraction evaluates), and for each pair the number of its
+        also those the edge diffraction evaluates; with edge_paths and ``prune`` False
+        all of those there, whatever their bound), and for each pair the number of its
         key among them (-1 for one without a key); None where no pair has a key."""
         d, edges = self.d, self.edges
         keys = edge_paths.chain_keys(self.model, edges, pairs["edge"][:, None], pairs["planes"])
@@ -1363,28 +1452,40 @@ class EdgeFade:
                 chains[name][key[pick]] = value[pick]
             chains["planes"][key[pick]] = other[pick]
             key, other = key[~chains["exists"][key]], other[~chains["exists"][key]]
-        length = chains["r1"] + chains["r2"]
-        chains["kept"] = self._kept(length, 1, self._floor(listener), chains["r1"])
+        if d.edge_paths:
+            # Each is kept but where its terms' bound leaves it out (_single_terms).
+            chains["kept"] = np.ones(len(first), dtype=bool)
+        else:
+            length = chains["r1"] + chains["r2"]
+            chains["kept"] = self._kept(length, 1, self._floor(listener), chains["r1"])
         there = np.flatnonzero(chains["exists"] & chains["kept"])
         if not all:
             own = {name: keys[name][first[there]] for name in ("edges", "planes", "tau")}
             there = there[~self._theirs(chains["planes"][there], own)]
-        terms = [
-            self._single_terms(
-                listener, paths, _subset(chains, there[begin : begin + _CHUNK]), max_delay_s
-            )
-            for begin in range(0, len(there), _CHUNK)
-        ]
+        terms, evaluated = [], []
+        for begin in range(0, len(there), _CHUNK):
+            rows = there[begin : begin + _CHUNK]
+            chunk = _subset(chains, rows)
+            if prune and d.edge_paths:
+                chunk["margin"] = np.full(len(rows), _TERMS_MARGIN)
+            part = self._single_terms(listener, paths, chunk, max_delay_s)
+            chains["kept"][rows[chunk.get("pruned", rows[:0])]] = False
+            if part is not None:
+                evaluated.append(rows[part.pop("rows")])
+                terms.append(part)
         chains["terms"] = {
             key: np.concatenate(
                 [part[key] for part in terms], axis=1 if key == "leg_cosines" else 0
             )
             for key in (terms[0] if terms else ())
         }
-        chains["terms"]["chain"] = there
-        if len(there):
-            waves, r1 = chains["terms"]["waves"], chains["r1"][there]
-            self._within_bound(waves, there, length[there], 1, r1)
+        chain = np.concatenate(evaluated) if evaluated else there[:0]
+        chains["terms"]["chain"] = chain
+        if len(chain):
+            length = chains["r1"] + chains["r2"]
+            self._within_bound(
+                chains["terms"]["waves"], chain, length[chain], 1, chains["r1"][chain]
+            )
         chains["key"] = {name: keys[name][first] for name in ("edges", "planes", "tau")}
         chains["orders"] = {"chain": key, "planes": other}
         return chains, number
@@ -1472,7 +1573,7 @@ class EdgeFade:
 
     def _single_terms(
         self, listener, paths: EarlyReflections, chains: dict, max_delay_s=None
-    ) -> dict:
+    ) -> dict | None:
         """The terms of the paths over one edge ``chains`` (:meth:`_singles`, those that
         are there), as the edge diffraction has them (:meth:`EdgeDiffraction._term_core`)
         in their own geometry: from their source sides to their listener sides, with
@@ -1484,20 +1585,30 @@ class EdgeFade:
         without edge_paths, on the dark side of the incident wave's boundary, a path
         with one reflection, before the edge or after it, first drops that wave's
         specular path where it is not its own (:meth:`EdgeDiffraction._own_paths`, as
-        the edge diffraction's paths over one edge do). With edge_paths the terms count by whether
-        that path is one the early stage would follow by ``max_delay_s``
+        the edge diffraction's paths over one edge do). With edge_paths the terms count
+        by whether that path is one the early stage would follow by ``max_delay_s``
         (:meth:`EdgeDiffraction._classed`), but those at a corner, which count by the
         side their paths were found on, and those whose paths cannot be, which count by
         that side where their paths are in the class (:meth:`EdgeDiffraction._count`),
-        as the edge diffraction's do. The ways with edges in a row are not looked for here:
-        a path on one gets none of the turns :meth:`EdgeDiffraction._in_line` gives the edge
-        diffraction's own paths over one edge there.
+        as the edge diffraction's do. The ways with edges in a row are not looked for
+        here: a path on one gets none of the turns :meth:`EdgeDiffraction._in_line`
+        gives the edge diffraction's own paths over one edge there.
+
+        Where ``chains`` has a ``margin`` (C,), only the paths whose terms' bound
+        (:meth:`EdgeDiffraction._term_bound`, the three waves' added) reaches the bottom
+        of the floor's fade with it (:meth:`_bounded`) are evaluated, and ``chains``
+        gets ``pruned``, the rows of the others. The bound comes from what the terms take
+        before they decide which side of its boundary each wave is on
+        (:meth:`EdgeDiffraction._term_head`), and every value after it is each path's
+        own: the paths evaluated come out as they do among all of them, bit for bit
+        (:data:`_CHECK_BOUND` checks it).
 
         Returns ``distance``, ``angle``, ``lit``, ``kl``, ``near``, ``cannot``,
         ``cornered``, ``waves`` and ``leg_cosines`` as
         :meth:`EdgeDiffraction._term_core` gives them (the waves with the sizes' shares),
-        ``found`` (C, 3), each wave's specular path, and ``counted`` (C, 3), which terms
-        count (:meth:`EdgeDiffraction._count`)."""
+        ``found`` (C, 3), each wave's specular path, ``counted`` (C, 3), which terms
+        count (:meth:`EdgeDiffraction._count`), and ``rows``, the rows of ``chains``
+        evaluated; None where none is."""
         d = self.d
         planes = chains["planes"]
         count = len(planes)
@@ -1513,6 +1624,67 @@ class EdgeFade:
         )
         way = {key: chains[key] for key in ("t_line", "r1", "r2", "rho_s", "phi_s", "phi_r")}
         way.update(faces=faces, points=points, before=before)
+        none = np.zeros(0, dtype=np.int64)
+        head = d._term_head(
+            chains["edge"],
+            chains["t_k"],
+            chains["source_side"],
+            chains["listener_side"],
+            listener,
+            way,
+            d._radiated,
+            none,
+            none,
+        )
+        rows = np.arange(count)
+        if "margin" not in chains:
+            out = self._single_rest(listener, paths, chains, head, max_delay_s)
+            out["rows"] = rows
+            return out
+        bound = d._term_bound(head)  # (C, 3, B, M)
+        keep = self._bounded(bound.sum(axis=1), rows, count, chains["margin"], listener)
+        full = None
+        if _CHECK_BOUND:
+            full = self._single_rest(listener, paths, chains, head, max_delay_s)
+        rows = np.flatnonzero(keep)
+        if len(rows) == count:
+            out = self._single_rest(listener, paths, chains, head, max_delay_s)
+        elif len(rows):
+            out = self._single_rest(
+                listener,
+                paths,
+                _subset(chains, rows),
+                d._term_subset(head, rows),
+                max_delay_s,
+            )
+        else:
+            out = None
+        if full is not None:
+            waves = full["waves"]
+            same = out is None or all(
+                _same_rows(full[key], value, rows, axis=1 if key == "leg_cosines" else 0)
+                for key, value in out.items()
+            )
+            self._check_bound(
+                "single",
+                bound.reshape(-1, *bound.shape[2:]),
+                waves.reshape(-1, 1, *waves.shape[2:]),
+                np.repeat(np.arange(count), 3),
+                keep,
+                listener,
+                same,
+            )
+        chains["pruned"] = np.flatnonzero(~keep)
+        if out is not None:
+            out["rows"] = rows
+        return out
+
+    def _single_rest(self, listener, paths: EarlyReflections, chains: dict, head, max_delay_s):
+        """What :meth:`_single_terms` gives of the paths over one edge ``chains``, all of
+        them, from what their terms take before they decide which side of its boundary
+        each wave is on (``head``, :meth:`EdgeDiffraction._term_head`), but ``rows``."""
+        d = self.d
+        planes, way = chains["planes"], head["way"]
         found = self._lower_paths(listener, paths, chains)
         # The edge diffraction's kinds 1 and 2, one reflection before the edge or after
         # it, with that plane (EdgeDiffraction._own_paths).
@@ -1531,20 +1703,10 @@ class EdgeFade:
                 d._own_paths(listener, one, found, angle[:, 0] < -_ON_BOUNDARY)
             return found >= 0
 
-        none = np.zeros(0, dtype=np.int64)
-        out = d._term_core(
-            chains["edge"],
-            chains["t_k"],
-            chains["source_side"],
-            chains["listener_side"],
-            listener,
-            way,
-            d._radiated,
-            tie_break,
-            none,
-            none,
+        out = d._term_tail(head, tie_break)
+        sizes = d._own_sizes(
+            chains["edge"], chains["point"], way["faces"], way["points"], way["before"]
         )
-        sizes = d._own_sizes(chains["edge"], chains["point"], faces, points, before)
         out["waves"] = out["waves"] * sizes[:, :, :, None]
         out["found"] = found
         classed = None
@@ -1641,11 +1803,16 @@ class EdgeFade:
         (:meth:`_singles`): it has the key of the path without the plane. The path over
         the two edges of each key is found with its planes
         (:meth:`~acoustic_spaces.engine.diffraction.EdgeDiffraction._pair_geometry`),
-        and those that are there and whose bound reaches the floor (:meth:`_kept`) have
-        their terms (:meth:`_double_terms`), with ``singles`` for the paths over one edge
-        alone that their geometric waves continue: but for those in the edge
-        diffraction's record (EdgeDiffraction.chains' "double"), whose terms are its own;
-        with ``all`` those too, to compare them with the edge diffraction's.
+        and those that are there have their terms (:meth:`_double_terms`), with
+        ``singles`` for the paths over one edge alone that their geometric waves
+        continue: but for those in the edge diffraction's record
+        (EdgeDiffraction.chains' "double"), whose terms are its own; with ``all`` those
+        too, to compare them with the edge diffraction's. With edge_paths and without
+        ``all``, only those whose bound reaches the bottom of the floor's fade
+        (:meth:`_double_terms`, with :data:`_TERMS_MARGIN`, times :data:`_FEEDING_MARGIN`
+        for those that a path over three edges carrying their cut comes on,
+        :meth:`_triples`); without edge_paths, those whose bound over their length
+        reaches the floor (:meth:`_kept`).
 
         Returns, for each pair with a key: ``path`` (the candidate path, numbered as
         :meth:`_table` numbers them; for a pair on the way of a path over one edge, the
@@ -1667,10 +1834,11 @@ class EdgeFade:
         reflection on a face of its plane; in the first pair's order of reflections or
         another way of writing it, as over one edge, which ``planes`` and ``geometry``
         then are), ``orders`` (those other ways of the keys not there in any, as over
-        one edge), and ``kept`` (K,), whether its bound over its length reaches the
-        floor. Those that are there and kept have their ``terms`` (:meth:`_double_terms`;
-        none for one the ends of its edges leave out there), with ``chain``, the index
-        among ``chains`` of the path of each way."""
+        one edge), and ``kept`` (K,), whether its bound leaves it in. Those that are
+        there and kept have their ``terms`` (:meth:`_double_terms`; none for one the ends
+        of its edges leave out there), with ``chain``, the index among ``chains`` of the
+        path of each way. With edge_paths and without ``all``, also ``triples``, what
+        :meth:`_triples` gives of them, for the closure (:meth:`_closure`)."""
         enumerated = self._double_pairs(listener, paths, max_delay_s, singles)
         if enumerated is None:
             return None
@@ -1701,8 +1869,21 @@ class EdgeFade:
         chains["orders"] = {"chain": key, "planes": other}
         chains["geometry"] = geometry
         chains["exists"] = geometry["ok"]
-        length = geometry["r0"] + geometry["r1"] + geometry["r2"]
-        chains["kept"] = self._kept(length, 2, self._floor(listener), geometry["r0"])
+        prune = self.edge_paths and not all
+        if self.edge_paths:
+            # Each is kept but where its bound leaves it out (_double_terms).
+            chains["kept"] = np.ones(len(chosen), dtype=bool)
+        else:
+            length = geometry["r0"] + geometry["r1"] + geometry["r2"]
+            chains["kept"] = self._kept(length, 2, self._floor(listener), geometry["r0"])
+        margin = np.full(len(chosen), _TERMS_MARGIN)
+        triples = None
+        if prune:
+            # Those that a path over three edges carrying their cut comes on (the
+            # closure's, which it takes from here) keep more of their bound.
+            triples = self._triples(listener, {"chains": chains}, max_delay_s)
+            if triples is not None:
+                margin[triples["double"]] *= _FEEDING_MARGIN
         there = np.flatnonzero(chains["exists"] & chains["kept"])
         if not all:
             own = {name: value[there] for name, value in chains["key"].items()}
@@ -1712,7 +1893,10 @@ class EdgeFade:
             rows = there[begin : begin + _CHUNK]
             chunk = {key: chains[key][rows] for key in ("edges", "planes")}
             chunk["geometry"] = _subset(geometry, rows)
+            if prune:
+                chunk["margin"] = margin[rows]
             part = self._double_terms(listener, chunk, singles)
+            chains["kept"][rows[chunk.get("pruned", rows[:0])]] = False
             if part is not None:
                 part["chain"] = rows[part.pop("rows")]
                 terms.append(part)
@@ -1731,6 +1915,8 @@ class EdgeFade:
         out["row"] = np.where(out["path"] >= 0, rows[np.maximum(out["path"], 0)], -1)
         out["number"] = number[keep]
         out["chains"] = chains
+        if prune:
+            out["triples"] = triples
         return out
 
     def _double_pairs(
@@ -2268,7 +2454,9 @@ class EdgeFade:
         reflects where its way meets the face's plane, on a face or past x's line within
         x's ends (:meth:`_beyond_face`). Each is taken in its own geometry
         (:meth:`_closure_column`) with its terms (:meth:`_double_terms`), where it is
-        there and its bound reaches the floor (:meth:`_kept`, as over three edges). An
+        there and its bound reaches the floor (:meth:`_kept`, as over three edges), and
+        the bound of its terms, times the most the paths over three edges take of it,
+        the bottom of the floor's fade (:meth:`_closure_terms`). An
         edge x takes no weight where its lower path has the same edge twice in a row, or
         a plane of an edge's faces next to that edge, or where none of its waves' lower
         paths is found (on their edges, in their open sides, by ``max_delay_s``; their
@@ -2282,7 +2470,10 @@ class EdgeFade:
         Returns the rows and pieces of :meth:`_chain_terms` (:meth:`_closure_rows`), or
         None for none."""
         d, model, edges = self.d, self.model, self.edges
-        triples = self._triples(listener, doubles, max_delay_s)
+        if doubles is not None and "triples" in doubles:
+            triples = doubles["triples"]
+        else:
+            triples = self._triples(listener, doubles, max_delay_s)
         if triples is None:
             return None
         chains = triples["chains"]
@@ -2671,11 +2862,16 @@ class EdgeFade:
         their ``geometry``, with ``x`` what :meth:`_closure_wave` gives for each), each
         distinct lower path once (:meth:`_double_terms`: its edges, planes and the faces
         it reflects off; the first one asked gives its geometry, as the rows of a block
-        give theirs, to round-off). Takes ``asked`` out of each column and puts its
-        ``terms`` in place: what :meth:`_double_terms` gives per way (not the paths' own
-        ``out_`` values) for each lower path asked, in the order asked, with ``chain`` the
-        lower path of each way, ``geometry`` and ``at_row``, each lower path's row in it,
-        and with x_ before them its ``x``."""
+        give theirs, to round-off). Each row that asks takes its lower path where the
+        bound of the lower path's terms times what a path over three edges takes of
+        them there (|x|'s ``value``, the weight being at most 1) reaches the bottom of
+        the floor's fade with :data:`_TERMS_MARGIN`, whichever rows ask with it; a
+        lower path is evaluated where its bound times the most any row takes of it
+        does. Takes ``asked`` out of each column and puts its ``terms`` in place: what
+        :meth:`_double_terms` gives per way (not the paths' own ``out_`` values) for each
+        lower path asked, in the order asked, with ``chain`` the lower path of each way,
+        ``geometry`` and ``at_row``, each lower path's row in it, and with x_ before them
+        its ``x``."""
         asking = [column for column in columns if column is not None and "asked" in column]
         if not asking:
             return
@@ -2706,21 +2902,34 @@ class EdgeFade:
             if np.any(asker == j)
         ]
         geometry = {key: np.concatenate([part[key] for part in geometry]) for key in geometry[0]}
+        # The most each lower path's pressure is taken by in a path over three edges:
+        # |w_x T_x| (_closure_rows), with the weight w_x at most 1.
+        scale = np.zeros((len(first), *self.d.wavenumber.shape))
+        for start, one in zip(starts, asked, strict=True):
+            np.maximum.at(scale, which[start : start + len(one["pick"])], np.abs(one["x"]["value"]))
         found = []
+        bound = np.zeros_like(scale)
         for begin in range(0, len(first), _CHUNK):
             some = np.arange(begin, min(begin + _CHUNK, len(first)))
             chunk = {
                 "edges": edges[first[some]],
                 "planes": planes[first[some]],
                 "geometry": _subset(geometry, some),
+                "margin": np.full(len(some), _TERMS_MARGIN),
+                "scale": scale[some],
             }
             part = self._double_terms(listener, chunk, singles)
             if part is not None:
                 part["distinct"] = begin + part.pop("rows")
                 found.append(part)
+                bound[some] = chunk["bound"]
         del geometry
         if not found:
             return
+        # Each row that asks takes a lower path where the bound of what it takes of it
+        # reaches the bottom of the floor's fade, whichever rows ask with it.
+        taken = np.concatenate([np.abs(one["x"]["value"]) for one in asked]) * bound[which]
+        wanted = self._bounded(taken, np.arange(len(which)), len(which), _TERMS_MARGIN, listener)
         # Per way: not the paths' own (``out_``) values of _pair_waves.
         terms = {
             key: np.concatenate([part[key] for part in found])
@@ -2734,7 +2943,7 @@ class EdgeFade:
         begins = np.cumsum(number) - number
         for column, one, start, size in zip(asking, asked, starts, sizes, strict=True):
             mine = which[start : start + size]
-            each = number[mine]
+            each = number[mine] * wanted[start : start + size]
             if not each.sum():
                 continue
             owner = np.repeat(np.arange(len(mine)), each)
@@ -3059,13 +3268,25 @@ class EdgeFade:
         paths have their planes of an order the early stage follows
         (:meth:`EdgeDiffraction._within_top`), but a wave whose path cannot be at an
         edge only on the side of its boundary that path is found on there
-        (:meth:`EdgeDiffraction._count`). None where no path is left at the ends of the
-        edges.
+        (:meth:`EdgeDiffraction._count`).
+
+        Where ``chains`` has a ``margin`` (C,), only the paths whose bound reaches the
+        bottom of the floor's fade with it (:meth:`_bounded`) are evaluated, and
+        ``chains`` gets ``pruned``, the rows of the others: the bound of each way is
+        :meth:`EdgeDiffraction._pair_bound`'s, before the paths over one edge alone are
+        looked for, times the magnitudes of its reflections' phases and ground factors
+        (:meth:`_reflection_steps`; the sizes' shares are at most 1) and, where
+        ``chains`` has a ``scale`` (C, B, M), its path's (the most a path over three
+        edges takes of it, :meth:`_closure_terms`), and then ``chains`` also gets
+        ``bound`` (C, B, M), each path's before the scale (its ways' added). Every value
+        after the bound is each way's own: the paths evaluated come out as they do among
+        all of them, bit for bit (:data:`_CHECK_BOUND` checks it). None where no path is
+        left at the ends of the edges, or none is evaluated.
 
         Returns per way (W) what _pair_waves gives (``rows``: the path of ``chains`` of
         each), with ``common`` taking the reflections' phases and ground factors, and the
         cosine each reflection meets its face at, ``cosines`` (W, 3, m;
-        :meth:`_own_reflections`); the waves of the nine terms (i, j) at the two edges,
+        :meth:`_reflection_steps`); the waves of the nine terms (i, j) at the two edges,
         ``waves`` (W, 3, 3, B, M), with the sizes' shares, ``sizes`` (W, 3, 3, B); and
         which terms count, ``counted`` (W, 3, 3) (:meth:`EdgeDiffraction._count`)."""
         d, edges = self.d, self.edges
@@ -3075,11 +3296,6 @@ class EdgeFade:
         reflected, faces = geometry["reflected"], geometry["faces"]
         _, rho_s, phi_s, _ = edges.frame(e1, source_side)
         _, rho_r, phi_r, _ = edges.frame(e2, listener_side)
-
-        def alone(rows, e1, e2, phi_s1, phi_12, leave, graze):
-            return self._continued_singles(
-                singles, planes[rows], e1, e2, phi_s1, phi_12, leave, graze
-            )
 
         def radiated(rows, p1, r0, distance):
             # The source's directivity along the first leg, the air on the whole way and
@@ -3091,17 +3307,89 @@ class EdgeFade:
             d._faces_kept(amplitude, faces[rows].reshape(len(rows), -1))
             return amplitude
 
-        pair = d._pair_waves(
-            geometry, source_side, listener_side, rho_s, phi_s, rho_r, phi_r, alone, radiated
+        head = d._pair_head(
+            geometry, source_side, listener_side, rho_s, phi_s, rho_r, phi_r, radiated
         )
-        if pair is None:
+        if head is None:
             return None
+        rows = head["rows"]
+        cosines, steps = self._reflection_steps(
+            faces[rows],
+            reflected[rows],
+            geometry["p1"][rows],
+            geometry["p2"][rows],
+            listener,
+            head["distance"],
+        )
+        if "margin" not in chains:
+            return self._double_rest(chains, singles, head, cosines, steps)
+        count = len(planes)
+        bound = d._pair_bound(head) * self._steps_size(steps, len(rows))  # (W, B, M)
+        scale = chains.get("scale")
+        taken = bound
+        if scale is not None:
+            taken = bound * scale[rows]
+            chains["bound"] = np.zeros((count, *bound.shape[1:]))
+            np.add.at(chains["bound"], rows, bound)
+        keep = self._bounded(taken, rows, count, chains["margin"], listener)
+        chains["pruned"] = np.flatnonzero(~keep)
+        full = None
+        if _CHECK_BOUND:
+            # The tail turns some of the head's values in place: all of them on a copy.
+            every = np.arange(len(rows))
+            full = self._double_rest(chains, singles, d._pair_subset(head, every), cosines, steps)
+        ways = np.flatnonzero(keep[rows])
+        if len(ways) == len(rows):
+            out = self._double_rest(chains, singles, head, cosines, steps)
+        elif len(ways):
+            out = self._double_rest(
+                chains,
+                singles,
+                d._pair_subset(head, ways),
+                cosines[ways],
+                _subset_steps(steps, ways, len(rows)),
+            )
+        else:
+            out = None
+        if full is not None:
+            same = out is None or all(
+                np.array_equal(full[key], value)
+                if key.startswith("out_")
+                else _same_rows(full[key], value, ways)
+                for key, value in out.items()
+            )
+            self._check_bound(
+                "double",
+                bound,
+                full["waves"],
+                rows,
+                keep,
+                listener,
+                same,
+                scale,
+            )
+        return out
+
+    def _double_rest(self, chains: dict, singles, head: dict, cosines, steps) -> dict:
+        """What :meth:`_double_terms` gives of the paths over two edges ``chains``, from
+        what their waves take before the paths over one edge alone are looked for
+        (``head``, :meth:`EdgeDiffraction._pair_head`, of the ways to evaluate), with the
+        cosines and steps of their reflections (:meth:`_reflection_steps`) of those
+        ways."""
+        d = self.d
+        geometry, planes = chains["geometry"], chains["planes"]
+        reflected, faces = geometry["reflected"], geometry["faces"]
+
+        def alone(rows, e1, e2, phi_s1, phi_12, leave, graze):
+            return self._continued_singles(
+                singles, planes[rows], e1, e2, phi_s1, phi_12, leave, graze
+            )
+
+        pair = d._pair_tail(head, alone)
         rows = pair["rows"]
         p1, p2 = geometry["p1"][rows], geometry["p2"][rows]
         common = pair["common"]
-        cosines = self._own_reflections(
-            common, faces[rows], reflected[rows], p1, p2, listener, pair["distance"]
-        )
+        _apply_steps(common, steps, d.coherent)
         sizes = d._pair_sizes(pair["e1"], pair["e2"], p1, p2, faces[rows], reflected[rows])
         out = dict(pair)
         out["cosines"] = cosines
@@ -3315,21 +3603,24 @@ class EdgeFade:
         made = self._single_chains(listener, paths, max_delay_s, part, all=True)
         return None if made is None else made[0]
 
-    def _own_reflections(self, common, faces, points, p1, p2, listener, distance) -> np.ndarray:
-        """Multiply into ``common`` (W, B, M), in place, the phase of each reflection of
-        the paths over two edges off ``faces`` (W, 3, m) at ``points`` (W, 3, m, 3)
-        (before the first edge at ``p1``, between the edges, after the second at
-        ``p2``) in the bands that add in pressure, and a ground's reflection factor over
-        the whole way ``distance`` (W,), from the points before and after it on the path
+    def _reflection_steps(self, faces, points, p1, p2, listener, distance) -> tuple:
+        """What the reflections of the paths over two edges off ``faces`` (W, 3, m) at
+        ``points`` (W, 3, m, 3) (before the first edge at ``p1``, between the edges, after
+        the second at ``p2``) multiply what the terms share by: the phase of each in the
+        bands that add in pressure, and a ground's reflection factor over the whole way
+        ``distance`` (W,), from the points before and after it on the path
         (coherent.ground_factors). Each meets its face at the cosine of the leg towards
         it before the first edge, of the leg from it after the second, and between the
         edges of the longer of the two (one vanishes where it reflects at an end of an
         edge). Returns that cosine (W, 3, m) where the reflection's phase is its face's
         absorption's in the bands that add in pressure, NaN elsewhere (as
-        EarlyReflections.cosines has them)."""
+        EarlyReflections.cosines has them), and the steps in turn, each ``(rows, banded,
+        factor)``: ``factor`` multiplies the ways ``rows``, in the bands that add in
+        pressure only where ``banded`` (:func:`_apply_steps`)."""
         model, d = self.model, self.d
         count, _, m = faces.shape
         cosines = np.full(faces.shape, np.nan)
+        steps = []
         ends = [
             (np.broadcast_to(d.source, (count, 3)), p1),
             (p1, p2),
@@ -3364,18 +3655,30 @@ class EdgeFade:
                     np.linalg.norm(leg, axis=1), 1e-300
                 )
                 if d.coherent:
-                    common[rows, : d.coherent] *= reflection_phases(model, face, cosine, d.coherent)
+                    steps.append((rows, True, reflection_phases(model, face, cosine, d.coherent)))
                     cosines[rows[~grounds], run, place] = cosine[~grounds]
                 if grounds.any():
-                    g = rows[grounds]
-                    common[g] *= ground_factors(
+                    factor = ground_factors(
                         model,
                         face[grounds],
                         cosine[grounds],
-                        distance[g],
+                        distance[rows[grounds]],
                         ends=(prior[grounds], at[grounds], later[grounds]),
                     )
-        return cosines
+                    steps.append((rows[grounds], False, factor))
+        return cosines, steps
+
+    def _steps_size(self, steps, count: int) -> np.ndarray:
+        """(count, B, M) the magnitude of what the ``steps`` (:meth:`_reflection_steps`)
+        multiply each of ``count`` ways by."""
+        d = self.d
+        size = np.ones((count, *d.wavenumber.shape))
+        for rows, banded, factor in steps:
+            if banded:
+                size[rows, : d.coherent] *= np.abs(factor)
+            else:
+                size[rows] *= np.abs(factor)
+        return size
 
     def _own_pieces(self, clusters, listener, paths, singles, doubles, start: int = 0) -> None:
         """Add to ``clusters`` the pieces, in the bands where the paths add in energy, of
@@ -5792,6 +6095,36 @@ def _first_there(key: np.ndarray, there: np.ndarray) -> np.ndarray:
     rows = np.flatnonzero(there)
     _, first = np.unique(key[rows], return_index=True)
     return rows[first]
+
+
+def _apply_steps(common: np.ndarray, steps: list, coherent: int) -> None:
+    """Multiply into ``common`` (W, B, M), in place, the ``steps`` of
+    :meth:`EdgeFade._reflection_steps` in turn: each its ``factor`` on its ``rows``, in
+    the ``coherent`` bands that add in pressure only where ``banded``."""
+    for rows, banded, factor in steps:
+        if banded:
+            common[rows, :coherent] *= factor
+        else:
+            common[rows] *= factor
+
+
+def _subset_steps(steps: list, ways: np.ndarray, count: int) -> list:
+    """The ``steps`` of :meth:`EdgeFade._reflection_steps` of ``count`` ways, of the ways
+    ``ways`` only, numbered among them."""
+    index = np.full(count, -1, dtype=np.int64)
+    index[ways] = np.arange(len(ways))
+    out = []
+    for rows, banded, factor in steps:
+        taken = index[rows]
+        mine = taken >= 0
+        out.append((taken[mine], banded, factor[mine]))
+    return out
+
+
+def _same_rows(full: np.ndarray, part: np.ndarray, rows, axis: int = 0) -> bool:
+    """Whether ``part`` holds the rows ``rows`` of ``full`` along ``axis``, bit for bit
+    (NaN where ``full`` has NaN)."""
+    return np.array_equal(np.take(full, rows, axis=axis), part, equal_nan=True)
 
 
 def _strength(pressure: np.ndarray) -> np.ndarray:

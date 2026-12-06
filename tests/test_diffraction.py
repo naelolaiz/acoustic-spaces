@@ -15,14 +15,19 @@ from acoustic_spaces.engine import early_paths
 from acoustic_spaces.engine import edge_fade as edge_fade_module
 from acoustic_spaces.engine.coherent import total_energy
 from acoustic_spaces.engine.diffraction import (
+    FLOOR_FADE,
     EdgeDiffraction,
     Edges,
     along_edge,
+    along_edge_bounds,
     band_frequencies,
     boundary_angles,
     corners,
     find_edges,
+    floor_weights,
     fresnel_tail,
+    tail_bounds,
+    term_bounds,
     transition,
     wedge_prefactor,
     wedge_terms,
@@ -3399,6 +3404,95 @@ def test_a_path_s_share_of_an_edge_is_its_own_whatever_paths_are_taken_with_it()
             at_end=at_end[i : i + 1],
         )
         assert one.tobytes() == together[i : i + 1].tobytes()
+
+
+def test_a_wedge_term_is_within_its_bound_at_its_angle_and_farther() -> None:
+    """Each term of the wedge coefficient, cot(e / 2n) F(X) (wedge_terms), is within
+    term_bounds of its angle e from its singularity at e, at every angle farther from it
+    on either side, and at every smaller distance parameter: for wedges open over 1 to 2
+    pi, kL from 1e-6 to 1e6 and angles from the boundary itself (where a term is its
+    limit there) to n pi."""
+    kl = np.logspace(-6.0, 6.0, 49)
+    cot = diffraction_module._cot_transition
+    for n in (1.0, 1.25, 1.5, 1.75, 2.0):
+        e = np.concatenate(
+            [[0.0, 1e-12, 5e-10, 2e-9, 1e-6, 1e-3], np.linspace(0.0, n * np.pi, 400)]
+        )
+        e = np.unique(e)
+        bound = term_bounds(
+            np.full(len(e), n),
+            np.repeat(e[:, None], 4, axis=1),
+            np.broadcast_to(kl, (len(e), 1, 49)),
+        )[:, 0, 0]
+        for side in (1.0, -1.0):
+            term = np.abs(cot(n, side * e[:, None], kl[None, :], side))
+            # The most at e or farther, at kL or smaller.
+            worst = np.maximum.accumulate(np.maximum.accumulate(term[::-1], axis=0)[::-1], axis=1)
+            assert (worst <= bound).all(), (n, side, (worst / bound).max())
+
+
+def test_a_tail_of_the_line_s_integral_is_within_its_bound() -> None:
+    """The share of the whole line's integral of exp(-j pi t^2 / 2) beyond u, plain
+    (_fresnel_tail_share) or weighted by 1 / (t^2 + v^2) (_weighted_tail, the edge's
+    own part of a term near its boundary), is within tail_bounds at u and every u
+    farther on, for v from 0 to 100."""
+    u = np.concatenate([[0.0], np.logspace(-4.0, 3.0, 400)])
+    bound = tail_bounds(u)
+    assert bound[0] == pytest.approx(0.5, rel=1e-5)
+    plain = np.abs(diffraction_module._fresnel_tail_share(u))
+    assert (np.maximum.accumulate(plain[::-1])[::-1] <= bound).all()
+    for v in (0.0, 1e-3, 0.05, 0.3, 1.0, 2.0, 5.0, 20.0, 100.0):
+        weighted = np.abs(diffraction_module._weighted_tail(u, np.full_like(u, v)))
+        assert (np.maximum.accumulate(weighted[::-1])[::-1] <= bound).all(), v
+
+
+def test_a_path_s_share_of_an_edge_is_within_its_bound() -> None:
+    """Every wave's share of an edge (along_edge: on the edge or past an end, the ends
+    fading by up to twice, closed or not, weighted for its terms near their boundaries
+    or not, a corner's share at its ends or not) is within along_edge_bounds, at the
+    integral's argument per metre and at any larger one."""
+    rng = np.random.default_rng(8)
+    count = 400
+    length = rng.uniform(0.5, 4.0, count)
+    t_k = length * rng.uniform(-0.5, 1.5, count)
+    scale = rng.uniform(0.05, 5.0, (count, 2, 3))
+    reach = rng.choice([0.05, 0.5, 5.0], count)
+    fade = rng.choice([0.0, 0.4, 1.0, 2.0], (count, 2))
+    closed = rng.random((count, 2)) < 0.3
+    corner = rng.random((count, 2)) < 0.2
+    alone = rng.random((count, 4, 2)) < 0.6
+    boundary = rng.uniform(0.0, 4.0, (count, 4, 2, 3))
+    shares = rng.uniform(0.0, 1.0, (count, 4, 2))
+    at_end = np.where(corner[:, None, :] & (rng.random((count, 4, 2)) < 0.7), shares, np.nan)
+    args = (t_k, length, scale, fade, reach)
+    bound = along_edge_bounds(*args, closed=closed, corner=corner)
+    for more in (1.0, 1.5, 4.0):
+        steeper = (t_k, length, scale * more, fade, reach)
+        plain = along_edge(*steeper, closed=closed)
+        assert (np.abs(plain) <= bound).all(), more
+        weighted = along_edge(
+            *steeper, closed=closed, alone=alone, boundary=boundary * more, at_end=at_end
+        )
+        assert (np.abs(weighted) <= bound[:, None]).all(), more
+    assert np.isinf(along_edge_bounds(*args[:2], np.full_like(scale, np.inf), *args[3:])).all()
+
+
+def test_a_path_over_edges_fades_in_below_the_floor() -> None:
+    """With edge_paths a path over edges keeps all its energy where it carries the floor
+    in some band, none where it carries under the floor over FLOOR_FADE in every band,
+    and in between x^2 of it, x = log(E / floor) / log(FLOOR_FADE) + 1 rising with its
+    largest band's energy E: its pressure rises steadily from nothing to all of it."""
+    floor = 1e-6
+    top = floor * np.logspace(-2.0, 1.0, 601)
+    weights = floor_weights(np.column_stack([top / 3.0, top, np.zeros_like(top)]), floor)
+    assert (weights[top >= floor] == 1.0).all()
+    assert (weights[top <= floor / FLOOR_FADE] == 0.0).all()
+    between = (top < floor) & (top > floor / FLOOR_FADE)
+    x = np.log(top[between] / floor) / np.log(FLOOR_FADE) + 1.0
+    np.testing.assert_allclose(weights[between], x**2, rtol=1e-12)
+    assert (np.diff(weights) >= 0.0).all()
+    assert np.abs(np.diff(np.sqrt(weights))).max() < 0.02
+    assert floor_weights(np.zeros((2, 3)), floor).tolist() == [0.0, 0.0]
 
 
 @pytest.mark.parametrize("bend", [10.0, 2.0, -2.0, -10.0])

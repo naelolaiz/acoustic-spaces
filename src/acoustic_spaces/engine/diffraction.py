@@ -133,6 +133,10 @@ FREQUENCIES_PER_BAND = 8
 #: A diffracted path is dropped when its energy is this far below that of the direct
 #: sound in free field, in every band.
 MIN_RELATIVE_ENERGY = 1e-4
+#: With edge_paths that floor is a fade (:func:`floor_weights`): a path over edges is
+#: kept whole from the floor up, left out under the floor over this, and in between it
+#: keeps part of its energy.
+FLOOR_FADE = 2.0
 #: Diffraction settings: none, of the direct sound only, of the direct sound and
 #: first-order reflections, or also of the direct sound over two edges in turn.
 DIFFRACTION_MODES = ("none", "direct", "first_order", "second_order")
@@ -221,6 +225,10 @@ _TAIL_BLOCK = 1 << 15
 #: (:func:`_cot_transition`) taken at once, so that their working arrays stay in the
 #: processor's cache.
 _VALUE_BLOCK = 1 << 15
+#: The bounds of the paths over edges (:func:`term_bounds`, :func:`tail_bounds`) take
+#: this much more than the values they bound, for round-off and for the transition
+#: function's and the Fresnel integrals' own error (about 1e-8).
+_BOUND_SLACK = 1e-6
 
 
 # -- the transition function --------------------------------------------------------
@@ -419,6 +427,24 @@ def _cot_transition(n, eps, kl, side) -> np.ndarray:
 def wedge_prefactor(n: np.ndarray, k: np.ndarray, sin_beta: np.ndarray) -> np.ndarray:
     """-e^(-j pi/4) / (2n sqrt(2 pi k) sin beta0), the factor in front of the terms."""
     return -np.exp(-0.25j * np.pi) / (2.0 * n * np.sqrt(2.0 * np.pi * k) * sin_beta)
+
+
+def floor_weights(energy: np.ndarray, floor: float) -> np.ndarray:
+    """(n,) the share of their energy that paths over edges with ``energy`` (n, bands)
+    keep at the ``floor`` of the paths kept (with edge_paths): all of it where they carry
+    at least the floor in some band, none where they carry less than the floor over
+    :data:`FLOOR_FADE` in every band, and in between x^2 of it, with x = log(E / floor) /
+    log(FLOOR_FADE) + 1 rising from 0 to 1 with the largest energy E of the path's bands.
+    So the path's pressure rises with x, and it fades in as it nears the floor rather
+    than stepping there."""
+    top = energy.max(axis=1, initial=0.0)
+    out = np.ones(len(top))
+    under = np.flatnonzero(~(top >= floor))
+    if len(under):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            x = np.log(top[under] / floor) / math.log(FLOOR_FADE) + 1.0
+        out[under] = np.clip(np.nan_to_num(x, nan=0.0, neginf=0.0), 0.0, 1.0) ** 2
+    return out
 
 
 def band_frequencies(
@@ -1539,6 +1565,116 @@ def along_edge(
     past = np.where(before, -t_k, np.where(after, t_k - length, 0.0))
     out = out * np.where(on[:, None, None, None], 1.0, window(past))
     return out[:, 0] if squeeze else out
+
+
+def term_bounds(n: np.ndarray, eps: np.ndarray, kl: np.ndarray) -> np.ndarray:
+    """(C, 4, B, M) a bound of the magnitude of each of the four terms of the wedge
+    coefficient (:func:`wedge_terms`) of edges open over ``n`` (C,) pi whose angles from
+    the terms' singularities are at least ``eps`` (C, 4, :func:`_term_angles`) in
+    magnitude, on either side of each boundary, for wave numbers times distance
+    parameters up to ``kl`` (C, B, M).
+
+    A term is cot(e / 2n) F(X), X = 2 kL sin^2(e / 2), with |e| <= n pi
+    (:func:`_boundary_distance`). F(X) = 2j sqrt(X) e^(jX) times the integral of
+    e^(-j t^2) from sqrt(X) on, whose magnitude never rises with sqrt(X) and is at most
+    1 / (2 sqrt(X)) (:func:`tail_bounds`' argument, with phi = t^2 - X and h = 1 /
+    (2 sqrt(X + phi))): so |F| <= min(1, sqrt(pi X)), sqrt(pi) / 2 being its value from
+    0. Then |term| <= b(e) = min(|cot(e / 2n)|, sqrt(2 pi kL) |sin(e / 2) cot(e / 2n)|),
+    which never rises with |e| up to n pi: cot falls there, and so does sin(e / 2)
+    cot(e / 2n), its derivative having the sign of n sin(e / n) cos(e / 2) / 2 -
+    sin(e / 2) <= (e / 2) cos(e / 2) - sin(e / 2) <= 0 up to e = pi, past which both
+    factors fall; and sin(e / 2) cot(e / 2n) <= n, so b <= n sqrt(2 pi kL). Within
+    _ON_BOUNDARY of its boundary a term is its limit there, n (sqrt(2 pi kL) sgn -
+    2 kL e e^(j pi/4)) e^(j pi/4) (:func:`_cot_transition`), at most n (sqrt(2 pi kL) +
+    2 kL _ON_BOUNDARY), which is no less than b anywhere: so the bound never rises with
+    |e|, and holds at any angle farther from the singularity than ``eps``. It rises with
+    kL, so it holds for every kL up to ``kl``. :data:`_BOUND_SLACK` more covers the
+    round-off and the transition function's own error."""
+    e = np.abs(np.asarray(eps, dtype=float))[:, :, None, None]
+    n = np.asarray(n, dtype=float)[:, None, None, None]
+    kl = np.asarray(kl, dtype=float)[:, None]
+    root = np.sqrt(2.0 * np.pi * kl)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cot = 1.0 / np.tan(e / (2.0 * n))
+        far = np.minimum(cot, root * np.sin(0.5 * e) * cot)
+    near = n * (root + 2.0 * kl * _ON_BOUNDARY)
+    return np.where(e < _ON_BOUNDARY, near, far) * (1.0 + _BOUND_SLACK)
+
+
+def tail_bounds(u: np.ndarray) -> np.ndarray:
+    """A bound of the magnitude of the share of a whole line's integral of e^(-j pi t^2 /
+    2) w(t) beyond ``u`` >= 0, for w = 1 (:func:`_fresnel_tail_share`) and for w = 1 /
+    (t^2 + v^2) at every v >= 0 (:func:`_weighted_tail`): min(1/2, (1 + 1 / (2 sqrt(pi)
+    u)) / (pi u)).
+
+    With phi = pi (t^2 - u^2) / 2 the integral beyond u is e^(-j pi u^2 / 2) times the
+    integral over phi >= 0 of e^(-j phi) h(phi), h = w(t) / (pi t), a completely monotone
+    function of u^2 + 2 phi / pi; by Bernstein's theorem h = the integral of e^(-s phi)
+    rho_u(s) ds with rho_u = rho(s) e^(-s' u^2) >= 0, and the integral over phi is that
+    of rho_u(s) / (s + j). Its magnitude is at most h(0) = w(u) / (pi u), as |s + j| >= 1,
+    and never rises with u: d|.|^2 / du pairs s and s' into -u (s + s') (s s' + 1) / |(s +
+    j)(s' - j)|^2 < 0. So a share beyond u is at most the one beyond 0, 1/2. The plain
+    integral over the whole line has magnitude sqrt(2): its share is at most 1 /
+    (sqrt(2) pi u). The weighted one over the whole line is twice that beyond 0, of
+    magnitude at least the integral of rho(s) (s + 1) / (s^2 + 1) / sqrt(2) >= that of
+    rho(s) / (s + 1) / sqrt(2), the integral of e^(-pi t^2 / 2) / (t^2 + v^2) from 0 on
+    over sqrt(2), pi erfcx(y) / (2 sqrt(2) v) with y = v sqrt(pi / 2), and erfcx(y) >
+    (2 / sqrt(pi)) / (y + sqrt(y^2 + 2)): its share is at most v (y + sqrt(y^2 + 2)) /
+    (sqrt(2) pi^(3/2) u (u^2 + v^2)), and with sqrt(y^2 + 2) <= y + sqrt(2) and v / (u^2
+    + v^2) <= 1 / (2u), at most the bound, which is above the plain one's.
+    :data:`_BOUND_SLACK` more, and 1e-9, cover the round-off and the integrals' own
+    error."""
+    u = np.asarray(u, dtype=float)
+    with np.errstate(divide="ignore"):
+        far = (1.0 + 1.0 / (2.0 * math.sqrt(np.pi) * u)) / (np.pi * u)
+    return np.minimum(0.5, far) * (1.0 + _BOUND_SLACK) + 1e-9
+
+
+def along_edge_bounds(t_k, length, scale, fade, reach, closed=None, corner=None) -> np.ndarray:
+    """(C, B, M) a bound of the magnitude of every wave's share of :func:`along_edge`
+    with these arguments (``fade`` C, 2; without ``inside``, ``alone`` or not, at every
+    ``boundary``), for an integral's argument per metre along the edge of at least
+    ``scale`` (C, B, M); with ``corner`` (C, 2), the ends where ``at_end`` may give a
+    term's share (at most 1 of the end's integral there); inf for a path whose ``scale``
+    is not finite.
+
+    On the edge each end takes off w beyond, its window times its fade w (0 where the
+    window is 0) times what the line gives beyond the end, a tail at most
+    :func:`tail_bounds` at the end's distance times ``scale`` (which falls with the
+    argument), or 1 - at_end in [0, 1] at a corner's end; with a face closing an end, the
+    image of the other end takes off its window times its fade times the tail at the
+    image's distance (or 1 - at_end): the share is at most 1 plus these, more than 1
+    where a tail's phase turns (the along-edge overshoot). Past an end it is the window
+    there times w_a T_a - w_b T_b, the near end's tail at its distance less the far
+    end's: at most the window times w_a |T_a| + w_b |T_b|."""
+    t_k, length = np.asarray(t_k, dtype=float), np.asarray(length, dtype=float)
+    before, after = t_k < 0.0, t_k > length
+    on = ~(before | after)
+    w_a, w_b = fade[:, 0, None, None], fade[:, 1, None, None]
+    tail_a = tail_bounds(np.abs(t_k)[:, None, None] * scale)
+    tail_b = tail_bounds(np.abs(length - t_k)[:, None, None] * scale)
+    if corner is not None:
+        tail_a = np.where(corner[:, 0, None, None], np.maximum(tail_a, 1.0), tail_a)
+        tail_b = np.where(corner[:, 1, None, None], np.maximum(tail_b, 1.0), tail_b)
+    window_a = fade_window(t_k, reach)[:, None, None]
+    window_b = fade_window(length - t_k, reach)[:, None, None]
+    inside = 1.0 + w_a * window_a * tail_a + w_b * window_b * tail_b
+    if closed is not None:
+        for end, image, far in ((0, -length, w_b), (1, 2.0 * length, w_a)):
+            mirrored = (closed[:, end] & on)[:, None, None]
+            gap = np.abs(image - t_k)
+            window_gap = fade_window(gap, reach)[:, None, None]
+            beyond = tail_bounds(gap[:, None, None] * scale)
+            if corner is not None:
+                at = corner[:, 1 - end, None, None]
+                beyond = np.where(at, np.maximum(beyond, 1.0), beyond)
+            inside = inside + np.where(mirrored, far * window_gap * beyond, 0.0)
+    past = np.where(before, -t_k, np.where(after, t_k - length, 0.0))
+    outside = fade_window(past, reach)[:, None, None] * (w_a * tail_a + w_b * tail_b)
+    out = np.where(on[:, None, None], inside, outside)
+    odd = ~np.isfinite(scale).reshape(len(t_k), -1).all(axis=1)
+    out[odd] = np.inf
+    return out
 
 
 # -- diffracted paths ---------------------------------------------------------------
@@ -2945,6 +3081,20 @@ class EdgeDiffraction:
         cosine each reflection on the way meets its face at where its phase is that
         face's absorption's, ``leg_cosines`` (m, C, in the order of ``faces``; NaN
         elsewhere, EarlyReflections.cosines)."""
+        head = self._term_head(
+            edge, t_k, source_side, listener_side, listener, way, radiated, in_line, carrier
+        )
+        return self._term_tail(head, tie_break)
+
+    def _term_head(
+        self, edge, t_k, source_side, listener_side, listener, way, radiated, in_line, carrier
+    ) -> dict:
+        """What :meth:`_term_core` takes before it decides which side of its boundary each
+        wave is on exactly there (the head; :meth:`_term_tail` takes the rest), with the
+        same arguments: per path the frames, the turns, the ends, the distance
+        parameters, what all the terms share (``common``, with the reflections' phases on
+        the way), each wave's factor off a ground on the way (``on_ground``) and the
+        faces' factors. Enough for :meth:`_term_bound`."""
         model, edges = self.model, self.edges
         faces, bounces, before = way["faces"], way["points"], way["before"]
         count, m = faces.shape
@@ -3009,10 +3159,6 @@ class EdgeDiffraction:
             reflected = np.where(nearer_n, through[:, 2], through[:, 1])
             phi_r[cornered] += np.where(through[:, 0], onto, np.where(reflected, off, 0.0))
             angle = boundary_angles(n, phi_r, phi_s)
-        lit = (angle > _ON_BOUNDARY) | ((np.abs(angle) <= _ON_BOUNDARY) & tie_break(angle))
-        # The incident wave's term only: a face along the way has its reflection on
-        # its boundary too, on the side it has in the row that carries the wave.
-        lit[in_line, 0] |= np.abs(angle[in_line, 0]) <= _ON_BOUNDARY
         kl = k * length_param[:, None, None]
         first = np.where((before > 0)[:, None], bounces[:, 0], point)
         amplitude = radiated(first, r1, distance)  # (C, B)
@@ -3025,56 +3171,6 @@ class EdgeDiffraction:
             * wedge_prefactor(n[:, None, None], k, sin_beta[:, None, None])
             * np.exp(-1j * k * distance[:, None, None])
         )  # (C, B, M)
-        # Near an end that fades, the share of the path the edge gives (along_edge).
-        fading, shares = np.flatnonzero(near), None
-        if near.any():
-            spread = np.sqrt(k / (np.pi * length_param[fading, None, None]))
-            scale = sin_beta[fading, None, None] ** 2 * spread
-            # Each of the coefficient's four terms: at an end that fades (end_fades), the
-            # edge's own part of the term, by its boundary.
-            eps = _term_angles(n[fading], phi_r[fading], phi_s[fading])
-            # The share comes from where the path touches the edge's line, also within
-            # the tolerance of an end, where the path counts as touching the end
-            # (_combos): beside a corner each edge gives its own part of its terms, as
-            # BTM has it, and the two add up to the corner's share round it.
-            at_corner = np.full((len(fading), 4, 2), np.nan)
-            rows = np.searchsorted(fading, cornered)  # every path at a corner is near it
-            if len(rows):
-                # A wave whose way passes through the corner: on its boundary, the term
-                # (of each of the two edges) takes the share of the wave that the corner
-                # hides from the way (corner_shares), or, for the reflection off a face,
-                # the share the corner does not reflect, as the lit side of the boundary
-                # has the wave and the term takes that off it, and the dark side has the
-                # term only. The row that carries the incident wave of a way with edges in
-                # a row (_in_line) stands for its lit side. There, the integral has no one
-                # value. At a corner of a solid (vertex_shares) the shares are the solid's
-                # for the incident wave and each face's own for its reflection.
-                end = at[cornered]
-                after = listener_side[cornered] - point[cornered]
-                hidden = np.repeat(corner_shares(edges, edge[cornered], end, after)[:, None], 4, 1)
-                solid = vertex[cornered] >= 0
-                if solid.any():
-                    hidden[solid] = vertex_shares(
-                        edges, self.vertices, edge[cornered][solid], end[solid], after[solid]
-                    )
-                lit_side = lit[cornered][:, _TERM_WAVE]
-                lit_side[:, :2] |= np.isin(cornered, carrier)[:, None]
-                incident = (_TERM_WAVE == 0)[None, :]
-                takes = np.where(incident == lit_side, 0.0, 1.0)  # 0: hidden, 1: the rest
-                share = np.abs(takes - hidden)
-                on = _on_boundary_terms(n[cornered], eps[rows], through)
-                at_corner[rows, :, end] = np.where(on, share, np.nan)
-            shares = along_edge(
-                way["t_line"][fading],
-                length[fading],
-                scale,
-                fades[fading],
-                reach[fading],
-                closed=self.closed[edge[fading]],
-                alone=np.repeat((fades[fading] > 0.0)[:, None, :], 4, axis=1),
-                boundary=term_boundaries(n[fading], eps, kl[fading]),
-                at_end=at_corner,
-            )
         # The cosine each reflection on the way meets its face at, where its phase is
         # that face's absorption's (EarlyReflections.cosines).
         leg_cosines = np.full((m, count), np.nan)
@@ -3130,9 +3226,9 @@ class EdgeDiffraction:
                 # join, and the edge's farther off.
                 g = rows[ground]
                 leg = np.where(via_source, r1[rows], r2[rows])[ground]
-                at = bounce[ground]
-                own = (previous[ground], at, following[ground])
-                whole = (prior[ground], at, later[ground])
+                bounced = bounce[ground]
+                own = (previous[ground], bounced, following[ground])
+                whole = (prior[ground], bounced, later[ground])
                 args = (model, face[ground], cosine[ground])
                 from_edge = ground_factors(*args, leg, ends=own)
                 faces_whole = ground_factors(*args, distance[g], ends=own)
@@ -3143,6 +3239,136 @@ class EdgeDiffraction:
                     (g, kept_near * geometric + (1.0 - kept_near) * from_edge[:, None])
                 )
         factors = self._face_factors(edge, sin_beta, way["phi_s"])
+        return {
+            "edge": edge,
+            "listener_side": listener_side,
+            "way": way,
+            "in_line": in_line,
+            "carrier": carrier,
+            "count": count,
+            "n": n,
+            "distance": distance,
+            "point": point,
+            "sin_beta": sin_beta,
+            "length_param": length_param,
+            "phi_r": phi_r,
+            "phi_s": phi_s,
+            "angle": angle,
+            "length": length,
+            "fades": fades,
+            "near": near,
+            "reach": reach,
+            "at": at,
+            "vertex": vertex,
+            "cornered": cornered,
+            "through": through,
+            "kl": kl,
+            "common": common,
+            "leg_cosines": leg_cosines,
+            "on_ground": on_ground,
+            "factors": factors,
+        }
+
+    @staticmethod
+    def _term_subset(head: dict, rows) -> dict:
+        """:meth:`_term_head`'s ``head`` of the paths ``rows`` only."""
+        index = np.full(head["count"], -1, dtype=np.int64)
+        index[rows] = np.arange(len(rows))
+        out = {"count": len(rows)}
+        for key, value in head.items():
+            if key in ("count", "cornered", "through", "in_line", "carrier", "on_ground"):
+                continue
+            if key == "way":
+                out[key] = {name: part[rows] for name, part in value.items()}
+            elif key == "leg_cosines":
+                out[key] = value[:, rows]
+            else:
+                out[key] = value[rows]
+        mine = index[head["cornered"]] >= 0
+        out["cornered"] = index[head["cornered"][mine]]
+        out["through"] = head["through"][mine]
+        for key in ("in_line", "carrier"):
+            taken = index[head[key]]
+            out[key] = taken[taken >= 0]
+        out["on_ground"] = []
+        for g, factor in head["on_ground"]:
+            mine = index[g] >= 0
+            out["on_ground"].append((index[g[mine]], factor[mine]))
+        return out
+
+    def _term_tail(self, head: dict, tie_break) -> dict:
+        """What :meth:`_term_core` gives from its head (:meth:`_term_head`): with
+        ``tie_break`` as there, the sides of the boundaries, the ends' shares and the
+        waves."""
+        edges = self.edges
+        edge, listener_side, way = head["edge"], head["listener_side"], head["way"]
+        in_line, carrier, count = head["in_line"], head["carrier"], head["count"]
+        n, distance, point, sin_beta = (head[key] for key in ("n", "distance", "point", "sin_beta"))
+        length_param, phi_r, phi_s, angle = (
+            head[key] for key in ("length_param", "phi_r", "phi_s", "angle")
+        )
+        length, fades, near, reach = (head[key] for key in ("length", "fades", "near", "reach"))
+        at, vertex, cornered, through = (
+            head[key] for key in ("at", "vertex", "cornered", "through")
+        )
+        kl, common, leg_cosines = head["kl"], head["common"], head["leg_cosines"]
+        on_ground, factors = head["on_ground"], head["factors"]
+        r2 = way["r2"]
+        k = self.wavenumber[None, :, :]  # (1, B, M)
+        lit = (angle > _ON_BOUNDARY) | ((np.abs(angle) <= _ON_BOUNDARY) & tie_break(angle))
+        # The incident wave's term only: a face along the way has its reflection on
+        # its boundary too, on the side it has in the row that carries the wave.
+        lit[in_line, 0] |= np.abs(angle[in_line, 0]) <= _ON_BOUNDARY
+        # Near an end that fades, the share of the path the edge gives (along_edge).
+        fading, shares = np.flatnonzero(near), None
+        if near.any():
+            spread = np.sqrt(k / (np.pi * length_param[fading, None, None]))
+            scale = sin_beta[fading, None, None] ** 2 * spread
+            # Each of the coefficient's four terms: at an end that fades (end_fades), the
+            # edge's own part of the term, by its boundary.
+            eps = _term_angles(n[fading], phi_r[fading], phi_s[fading])
+            # The share comes from where the path touches the edge's line, also within
+            # the tolerance of an end, where the path counts as touching the end
+            # (_combos): beside a corner each edge gives its own part of its terms, as
+            # BTM has it, and the two add up to the corner's share round it.
+            at_corner = np.full((len(fading), 4, 2), np.nan)
+            rows = np.searchsorted(fading, cornered)  # every path at a corner is near it
+            if len(rows):
+                # A wave whose way passes through the corner: on its boundary, the term
+                # (of each of the two edges) takes the share of the wave that the corner
+                # hides from the way (corner_shares), or, for the reflection off a face,
+                # the share the corner does not reflect, as the lit side of the boundary
+                # has the wave and the term takes that off it, and the dark side has the
+                # term only. The row that carries the incident wave of a way with edges in
+                # a row (_in_line) stands for its lit side. There, the integral has no one
+                # value. At a corner of a solid (vertex_shares) the shares are the solid's
+                # for the incident wave and each face's own for its reflection.
+                end = at[cornered]
+                after = listener_side[cornered] - point[cornered]
+                hidden = np.repeat(corner_shares(edges, edge[cornered], end, after)[:, None], 4, 1)
+                solid = vertex[cornered] >= 0
+                if solid.any():
+                    hidden[solid] = vertex_shares(
+                        edges, self.vertices, edge[cornered][solid], end[solid], after[solid]
+                    )
+                lit_side = lit[cornered][:, _TERM_WAVE]
+                lit_side[:, :2] |= np.isin(cornered, carrier)[:, None]
+                incident = (_TERM_WAVE == 0)[None, :]
+                takes = np.where(incident == lit_side, 0.0, 1.0)  # 0: hidden, 1: the rest
+                share = np.abs(takes - hidden)
+                on = _on_boundary_terms(n[cornered], eps[rows], through)
+                at_corner[rows, :, end] = np.where(on, share, np.nan)
+            shares = along_edge(
+                way["t_line"][fading],
+                length[fading],
+                scale,
+                fades[fading],
+                reach[fading],
+                closed=self.closed[edge[fading]],
+                alone=np.repeat((fades[fading] > 0.0)[:, None, :], 4, axis=1),
+                boundary=term_boundaries(n[fading], eps, kl[fading]),
+                at_end=at_corner,
+            )
         waves = _waves(n, phi_r, phi_s, kl, lit, factors, fading, shares)
         # The row that carries the wave of a way with edges in a row (_in_line): its
         # term on the dark side is half the wave, by the share its edge gives; the other
@@ -3179,6 +3405,54 @@ class EdgeDiffraction:
             "waves": waves,
             "leg_cosines": leg_cosines,
         }
+
+    def _term_bound(self, head: dict) -> np.ndarray:
+        """(C, 3, B, M) a bound of the magnitude of each wave of :meth:`_term_tail` of
+        ``head`` (:meth:`_term_head`), whichever side of its boundary it is on; inf for a
+        value that is not finite. Its terms are at most :func:`term_bounds`, each by the
+        edge's share near an end that fades (:func:`along_edge_bounds`, with the corners'
+        ends where at_end gives a term's share, 1 - |takes - hidden| in [0, 1]) or 1;
+        the reflections' by their faces' factors. The row that carries the wave of a way
+        with edges in a row adds (1 - share) 2n sqrt(2 pi kL) to its incident wave, at
+        most (1 + its share's bound) times that. Each wave takes |common| and its
+        factors off a ground on the way."""
+        k = self.wavenumber[None, :, :]
+        n, kl, way, edge = head["n"], head["kl"], head["way"], head["edge"]
+        terms = term_bounds(n, _term_angles(n, head["phi_r"], head["phi_s"]), kl)
+        share = np.ones(kl.shape)
+        fading = np.flatnonzero(head["near"])
+        if len(fading):
+            corner = np.zeros((len(fading), 2), dtype=bool)
+            cornered = head["cornered"]
+            corner[np.searchsorted(fading, cornered), head["at"][cornered]] = True
+            spread = np.sqrt(k / (np.pi * head["length_param"][fading, None, None]))
+            share[fading] = along_edge_bounds(
+                way["t_line"][fading],
+                head["length"][fading],
+                head["sin_beta"][fading, None, None] ** 2 * spread,
+                head["fades"][fading],
+                head["reach"][fading],
+                closed=self.closed[edge[fading]],
+                corner=corner,
+            )
+        kept = np.abs(head["factors"])
+        out = (
+            np.stack(
+                [terms[:, 0] + terms[:, 1], terms[:, 3] * kept[:, 0], terms[:, 2] * kept[:, 1]],
+                axis=1,
+            )
+            * share[:, None]
+        )
+        row = fading[np.isin(fading, head["carrier"])]
+        if len(row):
+            out[row, 0] += (
+                (1.0 + share[row]) * 2.0 * n[row, None, None] * np.sqrt(2.0 * np.pi * kl[row])
+            )
+        out *= np.abs(head["common"])[:, None]
+        for g, factor in head["on_ground"]:
+            out[g] *= np.abs(factor)
+        out *= 1.0 + _BOUND_SLACK
+        return np.where(np.isnan(out), np.inf, out)
 
     def _classed(self, listener, paths, edge, phi_s, planes, found, max_delay_s) -> np.ndarray:
         """(C, 3) whether the specular path of each wave of the paths over one edge
@@ -4352,18 +4626,19 @@ class EdgeDiffraction:
         """The waves of the paths over two edges in turn that ``pair`` finds
         (:meth:`_pair_geometry`), from ``source`` to ``listener`` (C, 3, or one point
         for all: each path's source side and listener side), or None where none is left
-        at the ends of the edges. ``rho_from`` and ``phi_from`` (C,) are where the source
-        side lies round each path's first edge, ``rho_to`` and ``phi_to`` (C,) where the
-        listener side lies round its second. ``alone(rows, e1, e2, phi_s1, phi_12, leave,
-        graze)`` gives, for the three waves at the first edge and at the second (W, 3
-        each) of the paths ``rows`` (W,: the path of ``pair`` of each way), the path over
-        the other edge alone that each continues (:meth:`_alone`, for the side of a
-        boundary) and the one the rays found (for the side within their reach of it);
-        ``radiated(rows, p1, r0, distance)`` the source's amplitude (W, B) towards the
-        first edge's points ``p1``, ``r0`` from the source side, with the air on the
-        whole way ``distance``. Where ``pair`` has planes between the edges, each edge's
-        angles are taken in its own frame (``p21`` and ``p12``), the second edge's
-        distance parameter on the unfolded path (along ``d21``).
+        at the ends of the edges: :meth:`_pair_tail` of :meth:`_pair_head`. ``rho_from``
+        and ``phi_from`` (C,) are where the source side lies round each path's first
+        edge, ``rho_to`` and ``phi_to`` (C,) where the listener side lies round its
+        second. ``alone(rows, e1, e2, phi_s1, phi_12, leave, graze)`` gives, for the three
+        waves at the first edge and at the second (W, 3 each) of the paths ``rows`` (W,:
+        the path of ``pair`` of each way), the path over the other edge alone that each
+        continues (:meth:`_alone`, for the side of a boundary) and the one the rays found
+        (for the side within their reach of it); ``radiated(rows, p1, r0, distance)`` the
+        source's amplitude (W, B) towards the first edge's points ``p1``, ``r0`` from the
+        source side, with the air on the whole way ``distance``. Where ``pair`` has planes
+        between the edges, each edge's angles are taken in its own frame (``p21`` and
+        ``p12``), the second edge's distance parameter on the unfolded path (along
+        ``d21``).
 
         Per way (W: along a screen from one of its ends to another a path runs two ways,
         in rows of their own; ``ways`` the path of each): the edges ``e1`` and ``e2``,
@@ -4378,6 +4653,23 @@ class EdgeDiffraction:
         and ``exact`` (W,), the incident wave on its boundary where the path runs along a
         face; ``rows`` (W,), the path of ``pair`` of each way. Per path (C): its first edge
         ``out_e1``, its points ``out_p1`` and ``out_p2`` and its length ``out_distance``."""
+        head = self._pair_head(pair, source, listener, rho_from, phi_from, rho_to, phi_to, radiated)
+        if head is None:
+            return None
+        return self._pair_tail(head, alone)
+
+    def _pair_head(
+        self, pair: dict, source, listener, rho_from, phi_from, rho_to, phi_to, radiated
+    ) -> dict | None:
+        """What :meth:`_pair_waves` takes before it looks for the paths over one edge
+        alone that the geometric waves continue (the head; :meth:`_pair_tail` takes the
+        rest), with the same arguments, or None where no path is left at the ends of the
+        edges: per way (W) the frames, the ways (``rows``, the path of ``pair`` of each),
+        the ends, the sines, the faces the path leaves and meets the edges along, the
+        distance parameters before the hand-off between the two edges' curvatures, the
+        faces' factors at the angles the sides lie at, the loss along a face between the
+        edges, and the source's amplitude over the spreading of the source's wave
+        (``amplitude``, W, B). Enough for :meth:`_pair_bound`."""
         model, edges = self.model, self.edges
         tolerance = _TOLERANCE * self.size
         e1, e2, d1, d2 = pair["e1"], pair["e2"], pair["d1"], pair["d2"]
@@ -4491,7 +4783,7 @@ class EdgeDiffraction:
             if lines is not None:
                 lines = [tuple(a[ways] for a in parts) for parts in lines]
         inputs = sel[ways]
-        along = np.any(side != 0.0, axis=1)
+        planar = np.any(side != 0.0, axis=1)
         # The side in each edge's own frame: with planes between the edges, the side
         # _ways takes in one edge's frame mirrored through them into the other's.
         side1 = side2 = side
@@ -4501,7 +4793,7 @@ class EdgeDiffraction:
             side1 = np.where(from_second[:, None], _turned(model, side, planes, back=True), side)
             side2 = np.where(from_second[:, None], side, _turned(model, side, planes))
         for phi, n, e, across in ((phi_21, n1, e1, side1), (phi_12, n2, e2, side2)):
-            on = along & np.isclose(n, 2.0)
+            on = planar & np.isclose(n, 2.0)
             facing = np.einsum("ij,ij->i", across[on], edges.normal[e[on]]) > 0.0
             phi[on] = np.where(facing, 0.0, 2.0 * np.pi)
         # The path from the first edge to the second runs along face 0 or face n of the
@@ -4509,6 +4801,127 @@ class EdgeDiffraction:
         leave = _on_faces(phi_21, rho_21, n1, tolerance)
         graze = _on_faces(phi_12, rho_12, n2, tolerance)
 
+        # The distance parameters: the source's wave at the first edge, and at the second
+        # the first edge's wave, whose radii of curvature are r1 across the path and
+        # r0 + r1 along it, seen in the plane through the path and the second edge (on
+        # the unfolded path, with planes between the edges).
+        v = (p21 - p1) / r1[:, None]
+        t_across = np.cross(d1, v)
+        t_across /= np.linalg.norm(t_across, axis=1)[:, None]
+        q = d21 - np.einsum("ij,ij->i", d21, v)[:, None] * v
+        q /= np.maximum(np.linalg.norm(q, axis=1), 1e-300)[:, None]
+        qa = np.einsum("ij,ij->i", q, t_across) ** 2
+        along = r0 + r1
+        rho_e = 1.0 / (qa / r1 + (1.0 - qa) / along)
+        length1 = r0 * r1 / (r0 + r1) * sin1**2
+        length2 = r2 * (rho_e + r2) * r1 * along * sin2**2 / (rho_e * (r1 + r2) * (along + r2))
+        kl1, kl2 = k * length1[:, None, None], k * length2[:, None, None]
+        factors1 = self._face_factors(e1, sin1, phi_s1)
+        # The faces of the first edge reflect at the angle of the wave from the source
+        # side. Without edge_paths those of the second reflect at the angle of the wave
+        # from the first edge; with edge_paths at the angle of the wave on to the listener
+        # side, as the path the other way round takes them at its first edge: the same
+        # both ways round, and the same on a face's reflection boundary, where the two
+        # angles are one. Where the first edge's point lies in the plane of a face of the
+        # second (two edges in one plane) the wave from it meets that face at grazing
+        # incidence, where a plane wave's reflection factor turns over to -1; the angle
+        # on to the listener side does not, so the value there is that just off the
+        # plane on either side.
+        factors2 = self._face_factors(e2, sin2, phi_r2 if self.edge_paths else phi_12)
+        # The wave along a face between the two edges (see _along_faces).
+        loss = self._along_faces(factors1, factors2, e1, e2, leave, graze, r1)
+        amplitude = radiated(inputs, p1, r0, distance)
+        amplitude /= np.sqrt(r0 * r1 * (r0 + r1))[:, None]
+        return {
+            "e1": e1,
+            "e2": e2,
+            "n1": n1,
+            "n2": n2,
+            "p1": p1,
+            "p2": p2,
+            "sources": sources,
+            "listeners": listeners,
+            "at_end": at_end,
+            "lines": lines,
+            "r0": r0,
+            "r1": r1,
+            "r2": r2,
+            "phi_21": phi_21,
+            "rho_21": rho_21,
+            "phi_12": phi_12,
+            "rho_12": rho_12,
+            "phi_s1": phi_s1,
+            "rho_s1": rho_s1,
+            "phi_r2": phi_r2,
+            "rho_r2": rho_r2,
+            "sin1": sin1,
+            "sin2": sin2,
+            "distance": distance,
+            "planar": planar,
+            "side1": side1,
+            "side2": side2,
+            "leave": leave,
+            "graze": graze,
+            "qa": qa,
+            "rho_e": rho_e,
+            "kl1": kl1,
+            "kl2": kl2,
+            "factors1": factors1,
+            "factors2": factors2,
+            "loss": loss,
+            "amplitude": amplitude,
+            "ways": ways,
+            "rows": inputs,
+            "out_e1": out_e1,
+            "out_p1": out_p1,
+            "out_p2": out_p2,
+            "out_distance": out_distance,
+        }
+
+    @staticmethod
+    def _pair_subset(head: dict, rows) -> dict:
+        """:meth:`_pair_head`'s ``head`` of the ways ``rows`` only (its paths' own
+        ``out_`` values are left as they are)."""
+        out = {}
+        for key, value in head.items():
+            if key.startswith("out_"):
+                out[key] = value
+            elif key == "at_end":
+                out[key] = [tuple(a[rows] for a in parts) for parts in value]
+            elif key == "lines":
+                out[key] = None if value is None else [tuple(a[rows] for a in p) for p in value]
+            else:
+                out[key] = value[rows]
+        return out
+
+    def _pair_tail(self, head: dict, alone) -> dict:
+        """What :meth:`_pair_waves` gives from its head (:meth:`_pair_head`): with
+        ``alone`` as there, the sides of the boundaries, the hand-off between the two
+        edges' curvatures, the ends' shares and the waves."""
+        edges = self.edges
+        tolerance = _TOLERANCE * self.size
+        e1, e2, n1, n2, p1, p2 = (head[key] for key in ("e1", "e2", "n1", "n2", "p1", "p2"))
+        sources, listeners, at_end, lines = (
+            head[key] for key in ("sources", "listeners", "at_end", "lines")
+        )
+        r0, r1, r2, distance = head["r0"], head["r1"], head["r2"], head["distance"]
+        phi_21, rho_21, phi_12, rho_12 = (
+            head[key] for key in ("phi_21", "rho_21", "phi_12", "rho_12")
+        )
+        phi_s1, rho_s1, phi_r2, rho_r2 = (
+            head[key] for key in ("phi_s1", "rho_s1", "phi_r2", "rho_r2")
+        )
+        sin1, sin2, planar, side1, side2 = (
+            head[key] for key in ("sin1", "sin2", "planar", "side1", "side2")
+        )
+        leave, graze, qa, rho_e = head["leave"], head["graze"], head["qa"], head["rho_e"]
+        kl1, kl2, loss, amplitude = head["kl1"], head["kl2"], head["loss"], head["amplitude"]
+        factors1, factors2, inputs = head["factors1"], head["factors2"], head["rows"]
+        ways, out_e1, out_p1, out_p2, out_distance = (
+            head[key] for key in ("ways", "out_e1", "out_p1", "out_p2", "out_distance")
+        )
+        k = self.wavenumber[None, :, :]  # (1, B, M)
+        along = r0 + r1
         # Which side of each edge's boundaries the path is on, and the path over the
         # other edge alone that each geometric wave continues there.
         has1, has2, seen1, seen2 = alone(inputs, e1, e2, phi_s1, phi_12, leave, graze)
@@ -4522,7 +4935,7 @@ class EdgeDiffraction:
             (seen2, n2, p2, listeners, side2),
         ):
             beyond = np.einsum("ij,ij->i", end - point, across) < -tolerance
-            has[along & np.isclose(n, 2.0) & beyond] = -1
+            has[planar & np.isclose(n, 2.0) & beyond] = -1
         angle1 = boundary_angles(n1, phi_21, phi_s1)
         angle2 = boundary_angles(n2, phi_r2, phi_12)
         # The rays that look for the path over one edge start just off it, so within
@@ -4534,6 +4947,7 @@ class EdgeDiffraction:
         # path counts as found where the rays find it, also where it is left out as
         # behind a face (seen1, seen2), so that the side is the same both ways round.
         reach = 2.0 * self.offset
+        turned = []
         for angle, rho_end, rho_edge, seen, moved, fixed in (
             (angle1, rho_s1, rho_21, seen1, phi_s1, phi_21),
             (angle2, rho_r2, rho_12, seen2, phi_r2, phi_12),
@@ -4543,6 +4957,7 @@ class EdgeDiffraction:
             wrong = (np.abs(a) > _ON_BOUNDARY) & (across <= reach)
             wrong &= (a > 0.0) != (seen[:, 0] >= 0)
             moved[wrong] += 2.0 * a[wrong] * np.sign(moved[wrong] - fixed[wrong])
+            turned.append(np.flatnonzero(wrong))
         angle1 = boundary_angles(n1, phi_21, phi_s1)
         angle2 = boundary_angles(n2, phi_r2, phi_12)
         lit1 = (angle1 > _ON_BOUNDARY) | ((np.abs(angle1) <= _ON_BOUNDARY) & (has1 >= 0))
@@ -4563,20 +4978,15 @@ class EdgeDiffraction:
             n2, rho_r2, phi_r2, tolerance
         )
 
-        # The distance parameters: the source's wave at the first edge, and at the second
-        # the first edge's wave, whose radii of curvature are r1 across the path and
-        # r0 + r1 along it, seen in the plane through the path and the second edge (on
-        # the unfolded path, with planes between the edges).
-        v = (p21 - p1) / r1[:, None]
-        t_across = np.cross(d1, v)
-        t_across /= np.linalg.norm(t_across, axis=1)[:, None]
-        q = d21 - np.einsum("ij,ij->i", d21, v)[:, None] * v
-        q /= np.maximum(np.linalg.norm(q, axis=1), 1e-300)[:, None]
-        qa = np.einsum("ij,ij->i", q, t_across) ** 2
-        along = r0 + r1
-        rho_e = 1.0 / (qa / r1 + (1.0 - qa) / along)
-        length1 = r0 * r1 / (r0 + r1) * sin1**2
-        length2 = r2 * (rho_e + r2) * r1 * along * sin2**2 / (rho_e * (r1 + r2) * (along + r2))
+        # The faces' factors at the angles the sides lie at after those turns (the head
+        # took them before them, which the other rows keep).
+        for factors, e, sin, phi, faces, rows in (
+            (factors1, e1, sin1, phi_s1, leave, turned[0]),
+            (factors2, e2, sin2, phi_r2, graze, turned[1] if self.edge_paths else turned[1][:0]),
+        ):
+            if len(rows):
+                factors[rows] = self._face_factors(e[rows], sin[rows], phi[rows])
+                self._specular_along(factors, e, faces, rows)
         # Near the first edge's boundaries its wave is still curved like the source's
         # where it reaches the second edge, not like a wave from the edge: from the
         # phase of the edge's coefficient across the path, 1/R = 1/r1 - psi'' / (k (r1
@@ -4584,21 +4994,6 @@ class EdgeDiffraction:
         # for the second edge's wave at the first. The second edge's distance parameter
         # takes the first curvature and the first edge's the second, each by its share of
         # the two, so that the path is the same both ways round.
-        kl1, kl2 = k * length1[:, None, None], k * length2[:, None, None]
-        factors1 = self._face_factors(e1, sin1, phi_s1)
-        # The faces of the first edge reflect at the angle of the wave from the source
-        # side. Without edge_paths those of the second reflect at the angle of the wave
-        # from the first edge; with edge_paths at the angle of the wave on to the listener
-        # side, as the path the other way round takes them at its first edge: the same
-        # both ways round, and the same on a face's reflection boundary, where the two
-        # angles are one. Where the first edge's point lies in the plane of a face of the
-        # second (two edges in one plane) the wave from it meets that face at grazing
-        # incidence, where a plane wave's reflection factor turns over to -1; the angle
-        # on to the listener side does not, so the value there is that just off the
-        # plane on either side.
-        factors2 = self._face_factors(e2, sin2, phi_r2 if self.edge_paths else phi_12)
-        # The wave along a face between the two edges (see _along_faces).
-        loss = self._along_faces(factors1, factors2, e1, e2, leave, graze, r1)
         forward = _phase_curvature(n1, phi_21, phi_s1, kl1, factors1, angle1)
         back_angle = boundary_angles(n2, phi_12, phi_r2)
         back_kl = k * (r2 * r1 / (r2 + r1) * sin2**2)[:, None, None]
@@ -4782,8 +5177,6 @@ class EdgeDiffraction:
         on_face = leave.any(axis=1) | graze.any(axis=1)
         second *= np.where(on_face, 0.5, 1.0)[:, None, None, None]
 
-        amplitude = radiated(inputs, p1, r0, distance)
-        amplitude /= np.sqrt(r0 * r1 * (r0 + r1))[:, None]
         common = (
             amplitude[:, :, None]
             * spreading
@@ -4829,6 +5222,106 @@ class EdgeDiffraction:
             "out_distance": out_distance,
         }
 
+    def _pair_bound(self, head: dict) -> np.ndarray:
+        """(W, B, M) a bound of |common| (sum_i |first_i|) (sum_j |second_j|) of each way
+        of :meth:`_pair_tail` of ``head`` (:meth:`_pair_head`), and so of the pressure of
+        each of its terms that count together: inf where the head cannot tell (a side
+        within the rays' reach of an incident wave's boundary, which the tail may turn,
+        with the faces' factors; a value that is not finite).
+
+        The tail's distance parameters and spreading come from radii of curvature it
+        takes between the head's: radius2 from r1 to r0 + r1 and radius1 from r1 to r1 +
+        r2 (bend1 and bend2 are clipped to 1/r1 - 1/(r0 + r1) and 1/r1 - 1/(r1 + r2) at
+        most, the part between 0 and 1). Each factor of theirs is largest at one end of
+        its radius's span, taken on its own: kl2 = kl2' R2 (r1 + r2) / (r1 (R2 + r2)) and
+        kl1 = kl1' R1 (r1 + r0) / (r1 (R1 + r0)) rise with R2 and R1, to kl' (r0 + r1)
+        (r1 + r2) / (r1 R) with R = r0 + r1 + r2 at most; with edge_paths, kl2's
+        (1 + r2 / rho_h) / (1 + r2 / rho_e) is at most 1 (rho_h >= rho_e, as R2 >= r1),
+        kl2_back = k r2 R2 sin2^2 / (R2 + r2) at most that at R2 = r0 + r1, kl1_back at
+        most that with rho_b at its least, R1 = r1 (1 + r0 / rho_b), and R1 / (R1 + r0)
+        at R1 = r1 + r2; each spreading, sqrt(rho / (r (rho + r))), rises with its rho, at
+        most r0 + r1 (rho_h) and r1 + r2 (rho_b). The waves' terms are at most
+        :func:`term_bounds` at these distance parameters, each by its share: 1 off the
+        ends, at a thin screen's end that fades (counted by half) at most 3/2 (the half,
+        or on a term's boundary times |takes - hidden| with hidden in [0, 1], times 2
+        with hidden 1/4 where the corner's other edge crosses the path's other edge more:
+        2 x 3/4), and near or past a fading end at most :func:`along_edge_bounds` with the
+        tail's own fades (twice the fade at a thin screen's end that the path does not
+        pass), its integrals' argument per metre sin^2 sqrt(k / (pi kL)) at least that
+        at the largest kL. A reflection's term takes its face's factor (the head's: the tail
+        takes it again only where it turns a side). The tail's merges of a face's
+        reflection into the incident wave (_merge, also with _beyond_faces) never raise
+        the sum of the waves' magnitudes, and the second edge's waves are halved where
+        the path runs along a face. |common| is |amplitude| times the spreading, the two
+        wedge prefactors and the loss along a face; the phase has magnitude 1."""
+        k = self.wavenumber[None, :, :]
+        r0, r1, r2, distance = head["r0"], head["r1"], head["r2"], head["distance"]
+        n1, n2, sin1, sin2, qa = head["n1"], head["n2"], head["sin1"], head["sin2"], head["qa"]
+        along = r0 + r1
+        grow = (along * (r1 + r2) / (r1 * distance))[:, None, None]
+        kl1, kl2 = head["kl1"] * grow, head["kl2"] * grow
+        rho_e = head["rho_e"]
+        spreading = np.sqrt(rho_e / (r2 * (rho_e + r2)))
+        if self.edge_paths:
+            curved = 1.0 + r0 * (qa / r1 + (1.0 - qa) / (r1 + r2))
+            back1 = r0 * curved * (r1 + r2) ** 2 * sin1**2 / distance**2
+            back2 = r2 * along * sin2**2 / (along + r2)
+            kl1 = np.sqrt(kl1 * k * back1[:, None, None])
+            kl2 = np.sqrt(kl2 * k * back2[:, None, None])
+            spreading = np.sqrt(
+                np.sqrt(along / (r2 * (along + r2))) * np.sqrt((r1 + r2) / (r0 * (r1 + r2 + r0)))
+            ) * np.sqrt(np.sqrt(r0 * (r0 + r1) / (r2 * (r2 + r1))))
+        sums = []
+        for at, (n, phi, phi_before, kl, sin, factors, e) in enumerate(
+            (
+                (n1, head["phi_21"], head["phi_s1"], kl1, sin1, head["factors1"], head["e1"]),
+                (n2, head["phi_r2"], head["phi_12"], kl2, sin2, head["factors2"], head["e2"]),
+            )
+        ):
+            terms = term_bounds(n, _term_angles(n, phi, phi_before), kl)
+            share = np.ones(kl.shape)
+            share[head["at_end"][at][0]] = 1.5
+            if head["lines"] is not None:
+                t, t_line, reach, past = head["lines"][at]
+                fades, length = self.fades[e] > 0.0, self.edges.length[e]
+                near = (fades[:, 0] & (t < reach)) | (fades[:, 1] & (length - t < reach))
+                fading = np.flatnonzero(near & ~head["at_end"][at][0])
+                if len(fading):
+                    twice = self.two_fade[e[fading]] & ~past[fading]
+                    share[fading] = along_edge_bounds(
+                        t_line[fading],
+                        length[fading],
+                        sin[fading, None, None] ** 2 * k / np.sqrt(np.pi * kl[fading]),
+                        np.where(twice, 2.0, 1.0) * fades[fading],
+                        reach[fading],
+                        closed=self.closed[e[fading]],
+                    )
+            kept = np.abs(factors)
+            sums.append(
+                share
+                * (terms[:, 0] + terms[:, 1] + terms[:, 3] * kept[:, 0] + terms[:, 2] * kept[:, 1])
+            )
+        on_face = head["leave"].any(axis=1) | head["graze"].any(axis=1)
+        common = (
+            np.abs(head["amplitude"])[:, :, None]
+            * spreading[:, None, None]
+            * np.abs(wedge_prefactor(n1[:, None, None], k, sin1[:, None, None]))
+            * np.abs(wedge_prefactor(n2[:, None, None], k, sin2[:, None, None]))
+            * np.abs(head["loss"])
+        )
+        out = common * sums[0] * sums[1] * np.where(on_face, 0.5, 1.0)[:, None, None]
+        out *= 1.0 + _BOUND_SLACK
+        # A side within the rays' reach of an incident wave's boundary may turn there.
+        reach = 2.0 * self.offset
+        for n, phi, phi_before, rho_end, rho_edge in (
+            (n1, head["phi_21"], head["phi_s1"], head["rho_s1"], head["rho_21"]),
+            (n2, head["phi_r2"], head["phi_12"], head["rho_r2"], head["rho_12"]),
+        ):
+            a = boundary_angles(n, phi, phi_before)[:, 0]
+            across = np.abs(a) * rho_end * rho_edge / (rho_end + rho_edge)
+            out[(np.abs(a) > _ON_BOUNDARY) & (across <= reach)] = np.inf
+        return np.where(np.isnan(out), np.inf, out)
+
     def _along_faces(self, factors1, factors2, e1, e2, leave, graze, distance) -> np.ndarray:
         """(C, B, M) the boundary loss F(w) of the paths over two edges that run along a
         face between them (``leave`` at the first edge ``e1``, ``graze`` at the second
@@ -4857,14 +5350,25 @@ class EdgeDiffraction:
             (factors1, e1, leave, leave),
             (factors2, e2, graze, once),
         ):
-            rows, side = np.nonzero(faces)
-            face = edges.face[edge[rows], side]
-            factors[rows, side] = np.sqrt(1.0 - model.scattering[face])[..., None]
+            self._specular_along(factors, edge, faces)
             rows, side = np.nonzero(lose)
             if len(rows):
                 face = edges.face[edge[rows], side]
                 loss[rows] *= 0.5 * (1.0 + ground_wave_factors(model, face, distance[rows]))
         return loss
+
+    def _specular_along(self, factors, edge, faces, rows=None) -> None:
+        """Set the factors ``factors`` (C, 2, B, M) of the reflections off the faces of
+        ``edge`` (C,) that the paths run along (``faces``, C, 2; :meth:`_along_faces`) to
+        the specular share of their scattering alone, in place; of the paths ``rows``
+        only, where given."""
+        if rows is not None:
+            mine = np.zeros(len(edge), dtype=bool)
+            mine[rows] = True
+            faces = faces & mine[:, None]
+        rows, side = np.nonzero(faces)
+        face = self.edges.face[edge[rows], side]
+        factors[rows, side] = np.sqrt(1.0 - self.model.scattering[face])[..., None]
 
     def _alone(self, single, e1, e2, phi_1, phi_2, leave, graze):
         """(C, 3) each for the waves at the first edge and at the second (the incident
@@ -4937,12 +5441,18 @@ class EdgeDiffraction:
     def _emit(self, listener, found: dict, floor: float | None, max_delay_s: float, rows=None):
         """The paths in ``found`` (from :meth:`_single` or :meth:`_double`) that carry
         at least ``floor`` in some band (all of them with None; or those of ``rows``,
-        whatever they carry) and arrive by ``max_delay_s``, and their rows there."""
+        whatever they carry) and arrive by ``max_delay_s``, and their rows there. With
+        edge_paths the floor is a fade: the paths keep the share of their energy
+        :func:`floor_weights` gives, those that keep some."""
         energy, distance = found["energy"], found["distance"]
         bands = self.model.absorption.shape[1]
         keep = distance / self.speed_of_sound <= max_delay_s
+        weight = None
         if rows is not None:
             keep &= np.isin(np.arange(len(distance)), rows)
+        elif floor is not None and self.edge_paths:
+            weight = floor_weights(energy, floor)
+            keep &= weight > 0.0
         elif floor is not None:
             keep &= energy.max(axis=1) >= floor
         idx = np.flatnonzero(keep)
@@ -4956,7 +5466,9 @@ class EdgeDiffraction:
             delay_s=distance[idx] / self.speed_of_sound,
             distance_m=distance[idx],
             direction=arrival,
-            energy=energy[idx].reshape(len(idx), bands),
+            energy=(energy[idx] if weight is None else energy[idx] * weight[idx, None]).reshape(
+                len(idx), bands
+            ),
             points=[np.vstack([self.source, *found["corners"](i), listener]) for i in idx],
             faces=[found["faces"](i) for i in idx],
             edge=found["edge"][idx].astype(np.int64),

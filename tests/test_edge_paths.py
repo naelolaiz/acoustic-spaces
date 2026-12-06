@@ -54,6 +54,7 @@ from acoustic_spaces.engine.diffraction import (
     _IN_LINE,
     _LEFT_OUT,
     _NOT_THERE,
+    FLOOR_FADE,
     EdgeDiffraction,
     _clear,
     _face_in_place,
@@ -63,6 +64,7 @@ from acoustic_spaces.engine.diffraction import (
     _subset,
     band_frequencies,
     find_edges,
+    floor_weights,
 )
 from acoustic_spaces.engine.edge_fade import EdgeFade
 from acoustic_spaces.engine.model import TraceModel, source_weights
@@ -83,8 +85,9 @@ _WALL_BEHIND = edge_diffraction.screen_quads(-11.0, 5.0)
 @pytest.fixture(autouse=True)
 def _check_bound(monkeypatch) -> None:
     """Every path over edges the fade evaluates is checked against its bound
-    (EdgeFade._within_bound)."""
-    monkeypatch.setattr(edge_fade, "CHECK_BOUND", True)
+    (EdgeFade._within_bound), and with edge_paths every one its terms' bound leaves out
+    is evaluated as well and checked (EdgeFade._check_bound)."""
+    monkeypatch.setattr(edge_fade, "_CHECK_BOUND", True)
 
 
 def _w_scene(tmp_path: Path, top: float, wall: bool = False):
@@ -974,7 +977,7 @@ def _closure_asked(folder: Path, top: float, swapped: bool) -> tuple:
         return closure(self, *args)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(edge_fade, "CHECK_BOUND", True)
+        patch.setattr(edge_fade, "_CHECK_BOUND", True)
         patch.setattr(EdgeFade, "_closure", keep)
         early_paths(room, threads=1)
     return asked[-1]
@@ -1680,7 +1683,7 @@ def archway() -> dict:
     the right way round ("forward") and with the singer and the listener swapped
     ("swapped"), every path the fade evaluates checked against its bound."""
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(edge_fade, "CHECK_BOUND", True)
+        patch.setattr(edge_fade, "_CHECK_BOUND", True)
         return {
             "forward": _pairs_captured(_archway_room(False)),
             "swapped": _pairs_captured(_archway_room(True)),
@@ -1881,14 +1884,15 @@ def test_a_path_over_an_edge_in_the_plane_of_its_face_carries_more_than_the_free
 def test_a_path_over_edges_is_evaluated_where_its_bound_reaches_the_floor(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """The fade evaluates the paths over edges that are there and whose bound
-    (EdgeFade._bound: the free-field wave over their own length in the source's loudest
-    direction, with the air, times 2 for each edge) allows at least a quarter of the
-    floor in some band: the floor of the paths join keeps, here raised to 20 times the
-    direct sound in free field so that the longer paths are left out, in the w scene
-    with an absorbing roof and wall and the directive source. At the default floor none
-    is left out there."""
+    """Without the switch (EarlyStage._edge_paths), the fade evaluates the paths over
+    edges that are there and whose bound (EdgeFade._bound: the free-field wave over their
+    own length in the source's loudest direction, with the air, times 2 for each edge)
+    allows at least a quarter of the floor in some band: the floor of the paths join
+    keeps, here raised to 20 times the direct sound in free field so that the longer
+    paths are left out, in the w scene with an absorbing roof and wall and the directive
+    source. At the default floor none is left out there."""
     room = _absorbing_room(tmp_path, "second_order", 0.62, wall=True)
+    room.scene.simulation.early._edge_paths = False
     got = _pairs_captured(room)
     for name in ("singles", "doubles"):
         assert got[name]["chains"]["kept"].all()
@@ -1910,6 +1914,51 @@ def test_a_path_over_edges_is_evaluated_where_its_bound_reaches_the_floor(
         assert length[kept].max() < length[~kept].min()
         evaluated = np.unique(chains["terms"]["chain"])
         np.testing.assert_array_equal(evaluated, np.flatnonzero(chains["exists"] & kept))
+
+
+def _carried_energy(chains: dict) -> np.ndarray:
+    """(K,) the most energy each path over edges ``chains`` (EdgeFade._singles or
+    EdgeFade._doubles) carries in a band, all its waves' terms added in pressure (0 for
+    one without terms)."""
+    terms = chains["terms"]
+    waves = terms["waves"].reshape(len(terms["chain"]), -1, *terms["waves"].shape[-2:])
+    pressure = np.zeros((len(chains["exists"]), *waves.shape[-2:]), dtype=complex)
+    np.add.at(pressure, terms["chain"], waves.sum(axis=1))
+    return (np.abs(pressure) ** 2).mean(axis=-1).max(axis=-1)
+
+
+def test_with_edge_paths_a_path_over_edges_is_evaluated_where_its_terms_bound_reaches_the_fade(
+    tmp_path: Path,
+) -> None:
+    """In the w scene with an absorbing roof and wall and the directive source, with the
+    switch on (EarlyStage._edge_paths), the fade leaves out the paths over one edge and
+    over two whose terms' bound (EdgeDiffraction._term_bound, EdgeDiffraction._pair_bound),
+    times 8 (edge_fade._TERMS_MARGIN), stays under the bottom of the floor's fade (half
+    the floor, FLOOR_FADE) in every band: here 14 of the 26 paths over one edge that are
+    its own to evaluate and 126 of the 393 over two. Each left out carries under a
+    sixteenth of the floor (under a hundredth here), and those evaluated have the terms
+    they have among all of them, bit for bit (EdgeFade._check_bound checks both within
+    too)."""
+    room = _absorbing_room(tmp_path, "second_order", 0.62, wall=True)
+    room.scene.simulation.early._edge_paths = True
+    got = _pairs_captured(room)
+    fade, listener, delay, paths = got["fade"], got["listener"], got["max_delay_s"], got["paths"]
+    floor = fade._floor(listener)
+    singles = fade._singles(listener, paths, delay)
+    doubles = fade._doubles(listener, paths, delay, singles)
+    for name, chains in (("singles", singles["chains"]), ("doubles", doubles["chains"])):
+        every = got[name]["chains"]  # with all: none left out, the edge diffraction's too
+        np.testing.assert_array_equal(chains["exists"], every["exists"])
+        left = chains["exists"] & ~chains["kept"]
+        evaluated = np.unique(chains["terms"]["chain"])
+        assert left.any() and len(evaluated), name
+        assert not np.isin(np.flatnonzero(left), evaluated).any(), name
+        assert _carried_energy(every)[left].max() < floor / 16.0, name
+        for key in ("waves", "counted", "distance"):
+            mine = chains["terms"][key]
+            for chain in evaluated:
+                theirs = every["terms"][key][every["terms"]["chain"] == chain]
+                np.testing.assert_array_equal(mine[chains["terms"]["chain"] == chain], theirs)
 
 
 def test_a_path_over_an_edge_from_an_array_near_it_is_within_its_bound(tmp_path: Path) -> None:
@@ -3283,10 +3332,12 @@ def test_with_edge_paths_the_closure_leaves_the_paths_over_two_edges_as_they_are
 ) -> None:
     """The w scene with the screen's top at 0.599 m (first_order, pressure up to 500 Hz),
     with the switch on (EarlyStage._edge_paths): the closure's paths over three edges
-    (EdgeFade._closure, 13 here, three names of them more than once) are rows of their
-    own in the bands that add in pressure, and there the paths over at most two edges
-    are the same, bit for bit, as without the closure (in the bands that add in energy
-    the closure's pieces join the waves of the paths it closes)."""
+    (EdgeFade._closure, 13 here that carry the floor, three names of them more than once,
+    and 8 more in the floor's fade, floor_weights) are rows of their own in the bands
+    that add in pressure, and there the paths over at most two edges (14, all of them
+    over the floor) are the same, bit for bit, as without the closure (in the bands that
+    add in energy the closure's pieces join the waves of the paths it closes)."""
+    floor = _free_floor(SOURCE, LISTENER)
     paths = {}
     for closed in (True, False):
         if not closed:
@@ -3297,10 +3348,16 @@ def test_with_edge_paths_the_closure_leaves_the_paths_over_two_edges_as_they_are
     rows = {}
     for closed, found in paths.items():
         names = [_w_name(points, 0.599) for points in found.points]
-        three = [name for name in names if sum(letter in "EF" for letter in name.split("<")[0]) > 2]
+        more = np.array(
+            [sum(letter in "EF" for letter in name.split("<")[0]) > 2 for name in names]
+        )
+        loud = found.energy.max(axis=1) >= floor
+        three = [name for name, over in zip(names, more & loud, strict=True) if over]
         assert len(three) == (13 if closed else 0)
         assert len(set(three)) == (8 if closed else 0)
-        rows[closed] = [i for i, name in enumerate(names) if name not in three]
+        assert np.sum(more & ~loud) == (8 if closed else 0)
+        rows[closed] = np.flatnonzero(~more)
+        assert loud[rows[closed]].all()
     assert len(rows[True]) == len(rows[False]) == 14
     coherent = paths[True].spectrum.shape[1]
     for name in ("order", "edge", "distance_m", "energy", "spectrum"):
@@ -3314,7 +3371,7 @@ def test_with_edge_paths_the_closure_leaves_the_paths_over_two_edges_as_they_are
 
 @pytest.mark.parametrize("where", ["w_0.5", "w_0.62", "w_0.668", "w_0.62_energy", "garden"])
 def test_with_edge_paths_who_evaluates_a_path_over_edges_changes_no_number(
-    tmp_path: Path, where: str
+    tmp_path: Path, monkeypatch, where: str
 ) -> None:
     """In the w scene (pressure up to 500 Hz, or every band in energy) and in the street
     example's garden (the car at x = -41.61 m), with the switch on
@@ -3328,9 +3385,14 @@ def test_with_edge_paths_who_evaluates_a_path_over_edges_changes_no_number(
     within 1e-12 of its energy (the waves take their pieces in another order):
     the edge diffraction's paths that carry less than the floor before the fade's
     pieces join their waves stay, with their pieces, until the fade's join leaves out
-    those that still do (EdgeDiffraction.apply without the floor, EdgeFade.join). With
-    every band in energy at 0.62 m there are 15 paths both ways: 8 over at most two
-    edges and 7 of the closure's over three (EdgeFade._closure). Without the closure
+    those that still do (EdgeDiffraction.apply without the floor, EdgeFade.join). The
+    fade evaluates every path over one edge or two here (EdgeFade._bounded leaves none
+    out): it leaves out some the edge diffraction evaluates in second_order, whose
+    pieces join the waves of the paths kept in the bands that add in energy (up to
+    6.3e-7 of their energy at 0.5 m). With every band in energy at 0.62 m there are 15
+    paths both ways that carry the floor: 8 over at most two edges and 7 of the
+    closure's over three (EdgeFade._closure), and 5 more in the floor's fade
+    (floor_weights). Without the closure
     there were 13, five of them some 45 m long that carry less than the floor once the
     closure's pieces have joined their waves (it gives them to the waves of the paths
     over two edges it closes) and go: among them D(E, E0), the edge diffraction's in
@@ -3345,9 +3407,12 @@ def test_with_edge_paths_who_evaluates_a_path_over_edges_changes_no_number(
         top, coherent = float(where.split("_")[1]), None if where.endswith("energy") else 500
         return _w_paths(tmp_path, top, mode, coherent)[0]
 
+    _bound_leaves_none_out(monkeypatch)
     first, second = run("first_order"), run("second_order")
     if where == "w_0.62_energy":
-        assert len(first) == len(second) == 15
+        floor = _free_floor(SOURCE, LISTENER)
+        for paths in (first, second):
+            assert len(paths) == 20 and np.sum(paths.energy.max(axis=1) >= floor) == 15
     np.testing.assert_array_equal(first.order, second.order)
     np.testing.assert_array_equal(first.edge, second.edge)
     np.testing.assert_array_equal(first.distance_m, second.distance_m)
@@ -3368,10 +3433,18 @@ def _floor_captured(run) -> dict:
     returns (``out``, with their ``energy`` as they come out of it) and those it returns
     with the floor (``floored``, from the same inputs); its ``unfloored``
     (EdgeDiffraction.unfloored as it returns); the ``floor`` EdgeFade.join takes and
-    how many paths the fade gives it (``count``); and how many pieces have no row (-1)
-    at each Clusters.resolve (``rowless``)."""
-    got: dict = {"rowless": []}
+    how many paths the fade gives it (``count``); how many pieces have no row (-1) at
+    each Clusters.resolve (``rowless``); and, for each path over edges the floor's fade
+    weighs in the fade (floor_weights in EdgeFade.join and EdgeFade._floored), the most
+    it carries in a band before the fade and the share of it the fade leaves it
+    (``weighed``)."""
+    got: dict = {"rowless": [], "weighed": []}
     apply, join, resolve = EdgeDiffraction.apply, EdgeFade.join, Clusters.resolve
+
+    def keep_weights(energy, floor):
+        weight = floor_weights(energy, floor)
+        got["weighed"].append((energy.max(axis=1, initial=0.0), weight))
+        return weight
 
     def keep_apply(self, listener, paths, max_delay_s, **kwargs):
         got["floored"] = apply(self, listener, paths, max_delay_s)
@@ -3392,8 +3465,26 @@ def _floor_captured(run) -> dict:
         patch.setattr(EdgeDiffraction, "apply", keep_apply)
         patch.setattr(EdgeFade, "join", keep_join)
         patch.setattr(Clusters, "resolve", keep_resolve)
+        patch.setattr(edge_fade, "floor_weights", keep_weights)
         got["paths"] = run()
     return got
+
+
+def _bound_leaves_none_out(patch) -> None:
+    """With ``patch`` (a pytest MonkeyPatch), the fade evaluates every path over one edge
+    or two, and every lower path the closure takes (EdgeFade._bounded keeps them all)."""
+    patch.setattr(
+        EdgeFade,
+        "_bounded",
+        lambda self, bound, chain, count, margin, listener: np.ones(count, dtype=bool),
+    )
+
+
+def _free_floor(source, listener) -> float:
+    """The floor of the paths over edges kept at ``listener`` with the source at ``source``
+    (EdgeFade._floor): MIN_RELATIVE_ENERGY of the direct sound in free field."""
+    squared = float(np.sum(np.subtract(listener, source) ** 2))
+    return diffraction.MIN_RELATIVE_ENERGY / (4.0 * np.pi * squared)
 
 
 def test_with_edge_paths_the_floor_waits_for_the_fade_s_pieces(tmp_path: Path, monkeypatch) -> None:
@@ -3401,14 +3492,17 @@ def test_with_edge_paths_the_floor_waits_for_the_fade_s_pieces(tmp_path: Path, m
     with the switch on (EarlyStage._edge_paths): the edge diffraction keeps its paths
     over edges that carry less than the floor, with their pieces, until the fade's
     pieces have joined their waves (EdgeDiffraction.apply without the floor), and the
-    fade's join leaves out those that still do (EdgeFade.join). No piece is without its
-    path when the waves give the paths their energy. The path over the screen's top
-    and then back over the roof's edge at x = 0 (D(E, E0), 45 m) carries less than the
-    floor before the fade's pieces join (4.5e-9 in its loudest band, the floor 1.3e-8).
+    fade's join weighs those and its own with the floor's fade (EdgeFade.join,
+    floor_weights): those that carry less than the bottom of the fade go, and the
+    others keep the share of their energy it gives (all of it at or over the floor). No
+    piece is without its path when the waves give the paths their energy. The path over
+    the screen's top and then back over the roof's edge at x = 0 (D(E, E0), 45 m)
+    carries less than the floor before the fade's pieces join (4.5e-9 in its loudest
+    band, the floor 1.3e-8).
     Without the closure (EdgeFade._closure) it carries more after (5.3e-8): it stays.
     With it, whose pieces go to the waves of the paths over two edges it closes, it
-    carries 1.9e-10 after: it goes. The paths some 600 m long over the far ends of the
-    edges carry less after too: they go."""
+    carries 1.9e-10 after, under the bottom of the fade (half the floor): it goes. The paths
+    some 600 m long over the far ends of the edges carry less after too: they go."""
     for closed in (True, False):
         if not closed:
             monkeypatch.setattr(EdgeFade, "_closure", lambda self, *args: None)
@@ -3429,7 +3523,13 @@ def test_with_edge_paths_the_floor_waits_for_the_fade_s_pieces(tmp_path: Path, m
         if not closed:
             assert paths.energy[names.index("EE0<S")].max() > floor
         over = paths.edge >= 0
-        assert (paths.energy[over].max(axis=1) >= floor).all()
+        top, weight = (np.concatenate(part) for part in zip(*got["weighed"], strict=True))
+        stays = weight > 0.0
+        assert (top[stays] >= floor / FLOOR_FADE).all()
+        assert not (top[~stays] >= floor / FLOOR_FADE).any()
+        np.testing.assert_array_equal(
+            np.sort(paths.energy[over].max(axis=1)), np.sort(top[stays] * weight[stays])
+        )
         long = below[out.distance_m[below] > 600.0]
         assert len(long) >= 10
         final = {tuple(np.ravel(points)) for points in paths.points}
@@ -3448,9 +3548,13 @@ def test_with_edge_paths_the_join_floors_the_edge_diffraction_s_paths_where_the_
     over the screen's far ends), so that first_order, where the fade gives the paths
     over two edges, ends with the same paths: the direct sound, there over the top, and
     the path over the top. Their energies are the edge diffraction's, but for the
-    closure's pieces in their waves (within 1e-9 of them)."""
+    closure's pieces in their waves (within 1e-9 of them). That is with the fade
+    evaluating every lower path the closure takes (EdgeFade._bounded leaving none out);
+    with the bound the closure leaves those two out, so the fade has no paths at all,
+    and its join floors the edge diffraction's paths the same: the same paths, their
+    energies within 1e-9 of those with the closure's pieces."""
     closure = []
-    closed = EdgeFade._closure
+    closed, bounded_of = EdgeFade._closure, EdgeFade._bounded
 
     def keep(self, *args):
         rows = closed(self, *args)
@@ -3458,6 +3562,7 @@ def test_with_edge_paths_the_join_floors_the_edge_diffraction_s_paths_where_the_
         return rows
 
     monkeypatch.setattr(EdgeFade, "_closure", keep)
+    _bound_leaves_none_out(monkeypatch)
 
     def run(mode: str):
         early = {"diffraction": mode, "method": "image_sources", "coherent_max_band_hz": None}
@@ -3484,6 +3589,14 @@ def test_with_edge_paths_the_join_floors_the_edge_diffraction_s_paths_where_the_
     first = run("first_order")
     np.testing.assert_array_equal(first.distance_m, paths.distance_m)
     np.testing.assert_allclose(first.energy, paths.energy, rtol=1e-12, atol=0.0)
+    closure.clear()
+    monkeypatch.setattr(EdgeFade, "_bounded", bounded_of)
+    tmp_path = tmp_path / "bounded"
+    tmp_path.mkdir()
+    bounded = _floor_captured(lambda: run("second_order"))
+    assert closure == [None] and bounded["count"] == 0
+    np.testing.assert_array_equal(bounded["paths"].distance_m, paths.distance_m)
+    np.testing.assert_allclose(bounded["paths"].energy, paths.energy, rtol=1e-9, atol=0.0)
 
 
 @pytest.mark.parametrize("where", ["pressure", "energy", "garden"])
@@ -3494,10 +3607,11 @@ def test_without_the_floor_the_edge_diffraction_returns_its_paths_below_it_too(
     or every band in energy) and the street example's garden (the car at x = -41.61 m,
     second_order, every band in pressure), with the switch on (EarlyStage._edge_paths):
     EdgeDiffraction.apply without the floor returns what it returns with it and, where
-    some bands add in energy, its paths over edges that carry less than the floor, in
-    their places by arrival (EdgeDiffraction.unfloored names its paths over edges); with
-    every band in pressure their energy is all they will have, and it leaves them out as
-    with the floor."""
+    some bands add in energy, its paths over edges that carry less than the bottom of
+    the floor's fade, in their places by arrival (EdgeDiffraction.unfloored names its
+    paths over edges), and all the energy of those in the fade, which with the floor
+    keep the share floor_weights gives; with every band in pressure their energy is all
+    they will have, and it leaves them out as with the floor."""
 
     def run():
         if where == "garden":
@@ -3509,17 +3623,21 @@ def test_without_the_floor_the_edge_diffraction_returns_its_paths_below_it_too(
     got = _floor_captured(run)
     out, floored = got["out"], got["floored"]
     assert got["given"] == {"floored": False}
+    weight = np.ones(len(out))
     if where == "garden":
         assert got["unfloored"] is None
         keep = np.arange(len(out))
     else:
         rows = got["unfloored"][1]
-        low = rows[~(got["energy"][rows].max(axis=1) >= got["floor"])]
+        low = rows[~(got["energy"][rows].max(axis=1) >= got["floor"] / FLOOR_FADE)]
         assert len(low) >= 10
         keep = np.setdiff1d(np.arange(len(out)), low)
+        weight[rows] = floor_weights(got["energy"][rows], got["floor"])
     assert len(keep) == len(floored)
     for name in ("order", "delay_s", "distance_m", "direction", "energy", "edge", "spectrum"):
         ours, theirs = getattr(out, name), getattr(floored, name)
+        if name == "energy":
+            ours = ours * weight[:, None]
         if theirs is None:
             assert ours is None
         else:
@@ -3540,7 +3658,10 @@ def test_with_edge_paths_a_path_over_one_edge_of_the_fade_carries_the_terms_that
     reflections or more (EdgeFade._single_rows; the edge diffraction evaluates those
     with at most one on each side of the edge that it tries), some of them with terms
     that do not count. Each carries the sum of its terms that count: its energy in the bands
-    that add in pressure is that sum's, and its length is its own."""
+    that add in pressure is that sum's, and its length is its own. The fade evaluates
+    every path over one edge here (EdgeFade._bounded leaves none out; with the bound it
+    gives 12 of them)."""
+    _bound_leaves_none_out(monkeypatch)
     got = []
     rows_of = EdgeFade._single_rows
 
@@ -4097,12 +4218,15 @@ def _same(ours, theirs, name: str = "") -> None:
 
 
 def test_with_edge_paths_the_fade_evaluates_only_the_paths_over_edges_the_edge_diffraction_does_not(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch
 ) -> None:
     """The w scene with an absorbing roof and wall, the directive source, the screen's top
     at 0.62 m (second_order, pressure up to 500 Hz), with the switch on
-    (EarlyStage._edge_paths). The fade's paths over one edge and over two are all there,
-    and kept, as with ``all`` (EdgeFade._singles, EdgeFade._doubles); but it evaluates
+    (EarlyStage._edge_paths), the fade evaluating every path over one edge or two whose
+    terms are its own (EdgeFade._bounded leaves none out: the test of the paths it
+    evaluates where its terms' bound reaches the fade has the bound). The fade's paths
+    over one edge and over two are all there, and kept, as with ``all``
+    (EdgeFade._singles, EdgeFade._doubles); but it evaluates
     none the edge diffraction evaluates: over one edge those of its kinds and in its
     record (EdgeFade._theirs), over two those in its record (EdgeDiffraction.chains'
     "double"), whose terms are the edge diffraction's own. The others have their terms
@@ -4112,6 +4236,7 @@ def test_with_edge_paths_the_fade_evaluates_only_the_paths_over_edges_the_edge_d
     room.scene.simulation.early._edge_paths = True
     got: dict = {}
     singles_of, doubles_of = EdgeFade._singles, EdgeFade._doubles
+    _bound_leaves_none_out(monkeypatch)
 
     def keep_singles(self, listener, paths, max_delay_s, all=False):
         got.update(fade=self, listener=listener, paths=paths)
@@ -5154,7 +5279,8 @@ def test_with_edge_paths_no_path_goes_round_the_end_of_a_screen_that_meets_a_wal
     (_places_holding), and leave out the plane of the wall it meets, as _planes_holding
     does, while the other plane in its place holds it: when they did not, rays from the
     edge passed the wall, and 65 early paths for 41 went round the end through it
-    (-15.95 dB for -20.52 dB at 63 Hz)."""
+    (-15.95 dB for -20.52 dB at 63 Hz). The 41 carry the floor (EdgeFade._floor), and 3
+    more over edges are in its fade (floor_weights)."""
     screen = [(1.5, 2, 0), (1.5, 5, 0), (1.5, 5, 2), (1.5, 2, 2)]
     room = _stepped_room(
         tmp_path,
@@ -5184,7 +5310,9 @@ def test_with_edge_paths_no_path_goes_round_the_end_of_a_screen_that_meets_a_wal
     row = diffraction.holding[end]
     np.testing.assert_array_equal(row[row >= 0], planes[planes != wall])
     paths = early_paths(room, threads=1)
-    assert len(paths.order) == 41
+    loud = paths.energy.max(axis=1) >= _free_floor((0.5, 4.2, 1.0), (2.5, 4.3, 1.1))
+    assert np.sum(loud) == 41 and len(paths.order) == 44
+    assert (paths.edge[~loud] >= 0).all()
     assert end not in paths.edge
 
 
