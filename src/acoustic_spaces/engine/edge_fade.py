@@ -1056,8 +1056,8 @@ class EdgeFade:
             energy[:, late] = resolved[base:]
         paths = self._floored(paths, below, terms["floor"])
         if self.edge_paths:
-            # The floor is a fade (floor_weights).
-            weight = floor_weights(energy, terms["floor"])
+            # The floor is a fade (floor_weights), narrower for the closure's rows.
+            weight = floor_weights(energy, terms["floor"], terms["closure"])
             idx = np.flatnonzero(weight > 0.0)
             some = idx[weight[idx] < 1.0]
             energy[some] *= weight[some, None]
@@ -4083,7 +4083,8 @@ class EdgeFade:
         that counts is one row (:meth:`_single_rows`, :meth:`_rows_over_one_edge`,
         :meth:`_double_rows`, :meth:`_closure_rows`).
         Returns, for :meth:`join`,
-        ``listener``, ``floor`` (:meth:`_floor`) and ``count``, and with rows, for each its
+        ``listener``, ``floor`` (:meth:`_floor`) and ``count``, and with rows, for each
+        whether it is the closure's (``closure``, which floor_weights fades in narrower), its
         first edge ``edge``, its number of reflections ``order``, its own length
         ``distance``, ``energy`` (n, bands: in the bands that add in pressure; the others
         come from its pieces) and, with such bands, ``spectrum``, as EarlyReflections has
@@ -4100,12 +4101,16 @@ class EdgeFade:
             self._single_rows(listener, paths, singles),
             None if lower is None else self._rows_over_one_edge(listener, paths, lower),
             self._double_rows(listener, doubles),
-            self._closure(listener, singles, doubles, max_delay_s),
         ]
+        closure = self._closure(listener, singles, doubles, max_delay_s)
         parts = [part for part in parts if part is not None]
+        last = len(parts)
+        if closure is not None:
+            parts.append(closure)
         if not parts:
             return out
         offset = np.cumsum([0] + [len(part["edge"]) for part in parts])
+        out["closure"] = np.arange(offset[-1]) >= offset[last]
         for key in ("edge", "order", "distance", "energy", "spectrum"):
             if key != "spectrum" or self.d.coherent:
                 out[key] = np.concatenate([part[key] for part in parts])

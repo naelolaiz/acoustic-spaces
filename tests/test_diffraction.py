@@ -15,6 +15,7 @@ from acoustic_spaces.engine import early_paths
 from acoustic_spaces.engine import edge_fade as edge_fade_module
 from acoustic_spaces.engine.coherent import total_energy
 from acoustic_spaces.engine.diffraction import (
+    CLOSURE_FLOOR_FADE,
     FLOOR_FADE,
     EdgeDiffraction,
     Edges,
@@ -3493,6 +3494,29 @@ def test_a_path_over_edges_fades_in_below_the_floor() -> None:
     assert (np.diff(weights) >= 0.0).all()
     assert np.abs(np.diff(np.sqrt(weights))).max() < 0.02
     assert floor_weights(np.zeros((2, 3)), floor).tolist() == [0.0, 0.0]
+
+
+def test_the_closure_s_paths_fade_in_over_a_narrower_band() -> None:
+    """floor_weights' closure paths (the closure's paths over three edges, with
+    edge_paths) keep all their energy where they carry the floor in some band, none where
+    they carry under the floor over CLOSURE_FLOOR_FADE in every band (those in the other
+    paths' fade among them), and in between x^2 of it, x = log(E / floor) /
+    log(CLOSURE_FLOOR_FADE) + 1; the other paths keep what FLOOR_FADE's fade gives them."""
+    floor = 1e-6
+    top = floor * np.logspace(-2.0, 1.0, 601)
+    energy = np.column_stack([top / 3.0, top, np.zeros_like(top)])
+    closure = np.arange(len(top)) % 3 == 0
+    weights = floor_weights(energy, floor, closure)
+    np.testing.assert_array_equal(weights[~closure], floor_weights(energy, floor)[~closure])
+    ours, theirs = weights[closure], top[closure]
+    assert (ours[theirs >= floor] == 1.0).all()
+    assert (ours[theirs <= floor / CLOSURE_FLOOR_FADE] == 0.0).all()
+    assert ((theirs < floor / CLOSURE_FLOOR_FADE) & (theirs > floor / FLOOR_FADE)).any()
+    between = (theirs < floor) & (theirs > floor / CLOSURE_FLOOR_FADE)
+    assert between.any()
+    x = np.log(theirs[between] / floor) / np.log(CLOSURE_FLOOR_FADE) + 1.0
+    np.testing.assert_allclose(ours[between], x**2, rtol=1e-12)
+    assert (np.diff(ours) >= 0.0).all()
 
 
 @pytest.mark.parametrize("bend", [10.0, 2.0, -2.0, -10.0])

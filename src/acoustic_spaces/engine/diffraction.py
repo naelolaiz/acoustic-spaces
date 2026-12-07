@@ -137,6 +137,10 @@ MIN_RELATIVE_ENERGY = 1e-4
 #: kept whole from the floor up, left out under the floor over this, and in between it
 #: keeps part of its energy.
 FLOOR_FADE = 2.0
+#: The closure's paths over three edges fade in from the floor over this instead. Under
+#: the floor they add near in phase, and kept over the wider fade they take the levels
+#: further from those of a wave solution behind screens and roofs in line.
+CLOSURE_FLOOR_FADE = 2.0 ** (1.0 / 3.0)
 #: Diffraction settings: none, of the direct sound only, of the direct sound and
 #: first-order reflections, or also of the direct sound over two edges in turn.
 DIFFRACTION_MODES = ("none", "direct", "first_order", "second_order")
@@ -433,20 +437,26 @@ def wedge_prefactor(n: np.ndarray, k: np.ndarray, sin_beta: np.ndarray) -> np.nd
     return -np.exp(-0.25j * np.pi) / (2.0 * n * np.sqrt(2.0 * np.pi * k) * sin_beta)
 
 
-def floor_weights(energy: np.ndarray, floor: float) -> np.ndarray:
+def floor_weights(
+    energy: np.ndarray, floor: float, closure: np.ndarray | None = None
+) -> np.ndarray:
     """(n,) the share of their energy that paths over edges with ``energy`` (n, bands)
     keep at the ``floor`` of the paths kept (with edge_paths): all of it where they carry
     at least the floor in some band, none where they carry less than the floor over
     :data:`FLOOR_FADE` in every band, and in between x^2 of it, with x = log(E / floor) /
     log(FLOOR_FADE) + 1 rising from 0 to 1 with the largest energy E of the path's bands.
     So the path's pressure rises with x, and it fades in as it nears the floor rather
-    than stepping there."""
+    than stepping there. The paths ``closure`` ((n,) bool, the closure's paths over three
+    edges; None for none) fade so over :data:`CLOSURE_FLOOR_FADE` in its place."""
     top = energy.max(axis=1, initial=0.0)
     out = np.ones(len(top))
     under = np.flatnonzero(~(top >= floor))
     if len(under):
+        width = np.full(len(under), math.log(FLOOR_FADE))
+        if closure is not None:
+            width[closure[under]] = math.log(CLOSURE_FLOOR_FADE)
         with np.errstate(divide="ignore", invalid="ignore"):
-            x = np.log(top[under] / floor) / math.log(FLOOR_FADE) + 1.0
+            x = np.log(top[under] / floor) / width + 1.0
         out[under] = np.clip(np.nan_to_num(x, nan=0.0, neginf=0.0), 0.0, 1.0) ** 2
     return out
 
